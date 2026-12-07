@@ -103,7 +103,7 @@ async function start() {
 let pendingSince = 0;
 function quota(e) { if (e && e.code === 'resource-exhausted' && !S.quota) { S.quota = true; net(); } }
 function net() {
-  const b = $('#net'), n = S.pending || 0;
+  const b = $('#net'), n = Math.max(S.pending || 0, S.me ? qList(S.me.uid).length : 0);
   if (n && !pendingSince) pendingSince = Date.now(); if (!n) pendingSince = 0;
   let msg = '';
   if (S.quota) msg = `Today's free database limit is used up. ${n ? n + ' count' + (n === 1 ? ' is' : 's are') + ' kept on this phone and will' : 'New counts are kept on this phone and'} upload by themselves when the limit resets (once a day, at midnight US Pacific time). Do not sign out or clear the browser. Tell the admin.`;
@@ -120,6 +120,7 @@ async function onAuth(au) {
   try { me = await Store.getMe(au.uid); } catch {}
   if (!me || me.active !== true) { await Store.signOut(); return loginScreen('This login is switched off. Ask the admin.'); }
   S.me = me; S.view = me.role === 'staff' ? 'count' : 'review';
+  setTimeout(() => { const n = resendQueue(); if (n) toast(`Sending counts saved earlier on this phone…`); }, 1500);
   let first = true;
   const timer = setTimeout(() => { S.stale = true; refresh(); }, 10000);
   subs.push(Store.watchUsers((us) => {
@@ -176,7 +177,7 @@ function shell() {
   <nav>${tabs.map(t => `<button data-v="${t.id}" aria-current="${t.id === S.view}">${t.label}</button>`).join('')}</nav>
   <p id="stale" class="note band" style="padding-block:0;margin-top:6px" hidden>Can't reach the database yet. What you see may be out of date.</p>
   <main id="main"></main>`;
-  $('#out').onclick = async () => { if (S.pending && !await ask(`${S.pending} count${S.pending === 1 ? ' has' : 's have'} not uploaded yet. If you sign out now they may be lost. Sign out anyway?`, 'Sign out')) return; Store.signOut(); };
+  $('#out').onclick = async () => { if ((S.pending || qList(S.me.uid).length) && !await ask(`Some counts have not uploaded yet. They stay on this phone and are sent next time you sign in here, so sign in again on this same phone. Sign out anyway?`, 'Sign out')) return; Store.signOut(); };
   $('#cpw').onclick = changePw;
   bindPick();
   for (const b of document.querySelectorAll('nav button')) b.onclick = () => { S.view = b.dataset.v; shell(); };
@@ -273,14 +274,37 @@ function lookup(v) {
   for (const b of document.querySelectorAll('#picks .pick')) b.onclick = () => { $('#picks').innerHTML = ''; $('#msg').textContent = ''; S.cur = b.dataset.new ? { code: 'NEW:' + b.dataset.new, barcode: b.dataset.new, extra: true } : { code: b.dataset.c }; V.count.card(); };
 }
 // Saves are not awaited: Firebase keeps them on the phone and uploads when online.
-function writeDoc(id, body) {
-  S.local[id] = { id, ...body }; refresh();
+// Extra safety: every save is also copied to this phone's storage (localStorage) until the server confirms it,
+// so counts survive Chrome or the phone being closed and are sent again the next time the app opens.
+var QK = 'sc-q:', inflight = new Set();
+function qSave(id, body) { try { localStorage.setItem(QK + id, JSON.stringify(body)); } catch {} }
+function qDone(id, rev) { const q = LS.get(QK + id); if (q && (q.rev || 0) <= (rev || 0)) localStorage.removeItem(QK + id); }
+function qList(uid) { const out = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(QK)) { const b = LS.get(k); if (b && b.uid === uid) out.push([k.slice(QK.length), b]); } } return out; }
+function send(id, body, quiet) {
+  inflight.add(id + '#' + body.rev);
   S.pending = (S.pending || 0) + 1; net();
-  Store.saveCountDoc(id, body).then(() => { S.pending--; if (S.quota) S.quota = false; net(); }, err => {
-    S.pending--; net(); quota(err);
-    if (err?.code !== 'resource-exhausted') toast('Not saved: ' + errText(err) + '. Please count that item again.');
+  Store.saveCountDoc(id, body).then(() => { inflight.delete(id + '#' + body.rev); qDone(id, body.rev); S.pending--; if (S.quota) S.quota = false; net(); }, err => {
+    inflight.delete(id + '#' + body.rev); S.pending--; net(); quota(err);
+    if (!quiet && err?.code !== 'resource-exhausted') toast('Not uploaded yet: ' + errText(err) + '. It is kept on this phone and will be sent again.');
   });
 }
+function writeDoc(id, body) {
+  S.local[id] = { id, ...body }; qSave(id, body); refresh();
+  send(id, body);
+}
+// Sends again anything this login saved on this phone that the server has not confirmed.
+function resendQueue() {
+  if (!S.me) return 0;
+  let n = 0;
+  for (const [id, b] of qList(S.me.uid)) {
+    if (inflight.has(id + '#' + b.rev)) continue;
+    const cur = S.local[id]; if (!cur || (cur.rev || 0) < (b.rev || 0)) S.local[id] = { id, ...b };
+    send(id, b, true); n++;
+  }
+  return n;
+}
+setInterval(() => { if (S.me) resendQueue(); }, 120000);
+addEventListener('beforeunload', e => { if (S.pending || (S.me && qList(S.me.uid).length)) { e.preventDefault(); e.returnValue = ''; } });
 function addEntry(en) {
   const mine = myDocs().filter(d => d.uid === S.me.uid && d.dev === DEV).sort((a, b) => b.n - a.n)[0];
   const base = (!mine || (mine.entries || []).length >= 1500) ? { n: mine ? mine.n + 1 : 0, entries: [], rev: 0 } : mine;
