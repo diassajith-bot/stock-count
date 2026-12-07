@@ -24,6 +24,9 @@ const TABS = [
 let subs = [], outSubs = [];
 const unsubAll = l => { l.forEach(f => { try { f(); } catch {} }); l.length = 0; };
 const uname = uid => { const u = S.users.find(x => x.uid === uid || x.id === uid); return u?.name || u?.username || 'Unknown'; };
+// A person keeps their earlier counts after a password reset (their old login ids are kept in olds).
+const myIds = () => S.me ? [S.me.uid, ...(S.me.olds || [])] : [];
+const isMe = uid => !!S.me && (uid === S.me.uid || (S.me.olds || []).includes(uid));
 const outletName = id => id === 'all' ? 'All outlets' : (S.settings.outlets || []).find(o => o.id === id)?.name || '—';
 
 /* ---------- derived data ---------- */
@@ -75,7 +78,7 @@ function subscribeOutlet() {
   unsubAll(outSubs); S.flags = new Map(); S.counts = [];
   if (!S.outlet) return;
   outSubs.push(Store.watchFlags(S.outlet, fs => { S.flags = new Map(fs.filter(f => f.code).map(f => [f.code, f])); refresh(); }, e => (quota(e), toast('Recount list stopped updating: ' + errText(e)))));
-  const q = S.me.role === 'staff' ? { uid: S.me.uid } : { outlet: S.outlet };
+  const q = S.me.role === 'staff' ? { uids: myIds() } : { outlet: S.outlet };
   outSubs.push(Store.watchCounts(q, (docs, meta) => { S.counts = docs; if (!meta.fromCache) S.stale = false; refresh(); }, e => (quota(e), toast('Counts stopped updating: ' + errText(e)))));
 }
 async function loadSheet() {
@@ -108,7 +111,7 @@ async function start() {
 let pendingSince = 0;
 function quota(e) { if (e && e.code === 'resource-exhausted' && !S.quota) { S.quota = true; net(); } }
 function net() {
-  const b = $('#net'), n = Math.max(S.pending || 0, S.me ? qList(S.me.uid).length : 0);
+  const b = $('#net'), n = Math.max(S.pending || 0, S.me ? qMine().length : 0);
   if (n && !pendingSince) pendingSince = Date.now(); if (!n) pendingSince = 0;
   let msg = '';
   if (S.quota) msg = `Today's free database limit is used up. ${n ? n + ' count' + (n === 1 ? ' is' : 's are') + ' kept on this phone and will' : 'New counts are kept on this phone and'} upload by themselves when the limit resets (once a day, at midnight US Pacific time). Do not sign out or clear the browser. Tell the admin.`;
@@ -120,17 +123,17 @@ setInterval(net, 10000);
 async function onAuth(au) {
   if (S.creating) return;
   unsubAll(subs); unsubAll(outSubs);
-  if (!au) { S.me = null; S.outlet = null; S.sheetV = null; S.local = {}; return loginScreen(); }
+  if (!au) { const m = S.kick; S.me = null; S.outlet = null; S.sheetV = null; S.local = {}; return loginScreen(m); }
   let me = null;
   try { me = await Store.getMe(au.uid); } catch {}
-  if (!me || me.active !== true) { await Store.signOut(); return loginScreen('This login is switched off. Ask the admin.'); }
-  S.me = me; S.view = me.role === 'staff' ? 'count' : 'review';
+  if (!me || me.active !== true) { S.kick = me?.replacedBy ? 'This password was reset by the admin. Sign in with the new password.' : 'This login is locked. Ask the admin.'; await Store.signOut(); return; }
+  S.kick = null; S.me = me; S.view = me.role === 'staff' ? 'count' : 'review';
   setTimeout(() => { const n = resendQueue(); if (n) toast(`Sending counts saved earlier on this phone…`); }, 1500);
   let first = true;
   const timer = setTimeout(() => { S.stale = true; refresh(); }, 10000);
   subs.push(Store.watchUsers((us) => {
     S.users = us; const n = us.find(u => u.id === S.me?.uid);
-    if (!n || n.active !== true) { Store.signOut(); return; }
+    if (!n || n.active !== true) { S.kick = n?.replacedBy ? 'Your password was reset by the admin. Sign in with the new password.' : 'Your login was locked by the admin.'; Store.signOut(); return; }
     const moved = n.outlet !== S.me.outlet || n.role !== S.me.role; S.me = n;
     if (moved) { pickOutlet(); shell(); } else refresh();
   }, () => {}));
@@ -187,7 +190,7 @@ function shell() {
   <p id="stale" class="note band" style="padding-block:0;margin-top:6px" hidden>Can't reach the database yet. What you see may be out of date.</p>
   <main id="main"></main>`;
   $('#out').onclick = async () => {
-    const waiting = () => S.pending || qList(S.me.uid).length;
+    const waiting = () => S.pending || qMine().length;
     if (waiting()) {
       resendQueue(); toast('Sending your counts…');
       for (let k = 0; k < 30 && waiting(); k++) await new Promise(r => setTimeout(r, 500));
@@ -254,14 +257,14 @@ V.count = {
       c.innerHTML = `<article class="tag"><div class="lab"><small>${it ? 'ITEM ' + esc(it.code) : 'NOT ON THE STOCK SHEET'}</small><h2>${it ? esc(it.desc) : 'Barcode ' + esc(cur.barcode)}</h2></div><p class="note" style="padding:0 18px">Checking if someone already counted this…</p></article>`;
       return;
     }
-    const mine = entries().filter(e => e.c === cur.code && e.user === S.me.uid && !e.x && (e.r || 0) === r).reduce((s, e) => s + e.q, 0);
+    const mine = entries().filter(e => e.c === cur.code && isMe(e.user) && !e.x && (e.r || 0) === r).reduce((s, e) => s + e.q, 0);
     const own = entries(), prev = [...own, ...(cur.seen || []).filter(x => !own.some(e => e.id === x.id))].filter(e => e.c === cur.code && !e.x && (e.r||0) === r).sort((a, b) => b.t - a.t), warn = prev.length && !cur.ok;
     c.innerHTML = `<article class="tag"><div class="lab">
       <small>${it ? 'ITEM ' + esc(it.code) : 'NOT ON THE STOCK SHEET'}</small>
       <h2>${it ? esc(it.desc) : 'Barcode ' + esc(cur.barcode)}</h2>
       <div class="facts">${it ? `<span>Barcode<b>${esc(it.barcode || '—')}</b></span>${it.uom ? `<span>Unit<b>${esc(it.uom)}</b></span>` : ''}${S.settings.blind !== false ? '' : `<span>System qty<b>${fmt(it.qty)}</b></span>`}` : '<span>Add a short description so the supervisor knows what it is.</span>'}${mine ? `<span>You counted<b>${fmt(mine)}</b></span>` : ''}</div></div>
       ${f?.status === 'recount' ? `<div class="banner">Recount requested${f.note ? ': ' + esc(f.note) : ''}. Count the full quantity again.</div>` : ''}
-      ${warn ? `<div style="padding:4px 18px 18px"><p style="font-weight:800;font-size:19px;margin:14px 0 4px;color:var(--red)">This item was already counted</p><ul class="list" style="margin:0">${prev.map(e => `<li><div><b>${e.user === S.me.uid ? 'You' : esc(uname(e.user))}</b><br><span class="mute">${when(e.t)}${e.loc ? ' · ' + esc(e.loc) : ''}</span></div>${e.user === S.me.uid || S.settings.blind === false || S.me.role !== 'staff' ? `<span class="q">${fmt(e.q)}${esc(uomOf(e.c))}</span>` : ''}</li>`).join('')}</ul><p class="mute">Only add your count if you found more of this item in a different place. It will be added to the total.</p><button type="button" class="btn big yel" id="wy">Yes, add my count</button><button type="button" class="btn ghost" id="wn" style="width:100%;margin-top:8px">No, cancel</button></div>` : `<form id="qf" autocomplete="off">${it ? '' : '<label for="ds">Description</label><input id="ds" required placeholder="e.g. Anchor milk powder 400g">'}
+      ${warn ? `<div style="padding:4px 18px 18px"><p style="font-weight:800;font-size:19px;margin:14px 0 4px;color:var(--red)">This item was already counted</p><ul class="list" style="margin:0">${prev.map(e => `<li><div><b>${isMe(e.user) ? 'You' : esc(uname(e.user))}</b><br><span class="mute">${when(e.t)}${e.loc ? ' · ' + esc(e.loc) : ''}</span></div>${isMe(e.user) || S.settings.blind === false || S.me.role !== 'staff' ? `<span class="q">${fmt(e.q)}${esc(uomOf(e.c))}</span>` : ''}</li>`).join('')}</ul><p class="mute">Only add your count if you found more of this item in a different place. It will be added to the total.</p><button type="button" class="btn big yel" id="wy">Yes, add my count</button><button type="button" class="btn ghost" id="wn" style="width:100%;margin-top:8px">No, cancel</button></div>` : `<form id="qf" autocomplete="off">${it ? '' : '<label for="ds">Description</label><input id="ds" required placeholder="e.g. Anchor milk powder 400g">'}
       <label for="qty">Counted quantity${it?.uom ? ' (' + esc(it.uom) + ')' : ''}${mine ? ' (adds to what you already counted)' : ''}</label><input id="qty" inputmode="decimal" required placeholder="0">
       <label for="loc">Location <span class="mute">(optional)</span></label><input id="loc" placeholder="e.g. Aisle 4, Store room" value="${esc(LS.get('sc_loc') || '')}">
       <button class="btn big yel">Save count</button><button type="button" class="btn ghost" id="cx" style="width:100%;margin-top:8px">Cancel</button></form>`}</article>`;
@@ -297,6 +300,7 @@ function lookup(v) {
 var QK = 'sc-q:', inflight = new Set();
 function qSave(id, body) { try { localStorage.setItem(QK + id, JSON.stringify(body)); } catch {} }
 function qDone(id, rev) { const q = LS.get(QK + id); if (q && (q.rev || 0) <= (rev || 0)) localStorage.removeItem(QK + id); }
+function qMine() { const ids = myIds(); return ids.flatMap(qList); }
 function qList(uid) { const out = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(QK)) { const b = LS.get(k); if (b && b.uid === uid) out.push([k.slice(QK.length), b]); } } return out; }
 function send(id, body, quiet) {
   inflight.add(id + '#' + body.rev);
@@ -317,7 +321,7 @@ function writeDoc(id, body) {
 function resendQueue() {
   if (!S.me) return 0;
   let n = 0;
-  for (const [id, b] of qList(S.me.uid)) {
+  for (const [id, b] of qMine()) {
     if (inflight.has(id + '#' + b.rev)) continue;
     const cur = S.local[id]; if (!cur || (cur.rev || 0) < (b.rev || 0)) S.local[id] = { id, ...b };
     send(id, b, true); n++;
@@ -325,7 +329,7 @@ function resendQueue() {
   return n;
 }
 setInterval(() => { if (S.me) resendQueue(); }, 120000);
-addEventListener('beforeunload', e => { if (S.pending || (S.me && qList(S.me.uid).length)) { e.preventDefault(); e.returnValue = ''; } });
+addEventListener('beforeunload', e => { if (S.pending || (S.me && qMine().length)) { e.preventDefault(); e.returnValue = ''; } });
 function addEntry(en) {
   if (closed()) return toast('The count for ' + outletName(S.outlet) + ' is closed.');
   const mine = myDocs().filter(d => d.uid === S.me.uid && d.dev === DEV).sort((a, b) => b.n - a.n)[0];
@@ -338,14 +342,14 @@ function seenSave(outlet, e) { Store.saveSeen(outlet, e.c, e.id, { u: S.me.uid, 
 function voidEntry(eid, undo) {
   if (closed()) return toast('The count for ' + outletName(S.outlet) + ' is closed.');
   const d = myDocs().find(x => (x.entries || []).some(e => e.id === eid)); if (!d) return;
-  if (d.uid !== S.me.uid) return toast('Only the person who counted can remove it.');
+  if (!isMe(d.uid)) return toast('Only the person who counted can remove it.');
   writeDoc(d.id, { uid: d.uid, outlet: d.outlet, dev: d.dev, n: d.n, rev: (d.rev || 0) + 1, entries: d.entries.map(e => e.id === eid ? { ...e, x: undo ? true : !e.x } : e) });
   const e = d.entries.find(x => x.id === eid); seenSave(d.outlet, { ...e, x: undo ? true : !e.x });
 }
 function editEntry(eid, q) {
   if (closed()) return toast('The count for ' + outletName(S.outlet) + ' is closed.');
   const d = myDocs().find(x => (x.entries || []).some(e => e.id === eid)); if (!d) return;
-  if (d.uid !== S.me.uid) return toast('Only the person who counted can change it.');
+  if (!isMe(d.uid)) return toast('Only the person who counted can change it.');
   writeDoc(d.id, { uid: d.uid, outlet: d.outlet, dev: d.dev, n: d.n, rev: (d.rev || 0) + 1, entries: d.entries.map(e => e.id === eid ? { ...e, q, pq: e.pq ?? e.q, ed: Date.now() } : e) });
   seenSave(d.outlet, { ...d.entries.find(x => x.id === eid), q });
   toast('Quantity changed to ' + fmt(q) + '.');
@@ -361,7 +365,7 @@ V.recount = {
 V.mine = {
   mount() { $('#main').innerHTML = `<section class="band narrow"><h2 style="font-size:28px">My counts</h2><p class="mute">Everything you saved at ${esc(outletName(S.outlet))}, newest first. Tap Change to fix a quantity, or Remove if it was the wrong item.</p><input id="mq" placeholder="Search my counts: name, item code or barcode" value="${esc(S.mq || '')}" style="margin-top:8px"><ul class="list" id="ml"></ul></section>`; $('#mq').oninput = e => { S.mq = e.target.value; this.update(); }; this.update(); },
   update() {
-    const mine = entries().filter(e => e.user === S.me.uid).sort((a, b) => b.t - a.t).filter(e => { const q = (S.mq || '').trim().toLowerCase(); if(!q) return true; const it = S.byCode.get(e.c); return [e.c, e.d, it?.desc, it?.barcode].some(x => String(x || '').toLowerCase().includes(q)); }).slice(0, 300);
+    const mine = entries().filter(e => isMe(e.user)).sort((a, b) => b.t - a.t).filter(e => { const q = (S.mq || '').trim().toLowerCase(); if(!q) return true; const it = S.byCode.get(e.c); return [e.c, e.d, it?.desc, it?.barcode].some(x => String(x || '').toLowerCase().includes(q)); }).slice(0, 300);
     $('#ml').innerHTML = mine.length ? mine.map(e => { const it = S.byCode.get(e.c); return `<li style="${e.x ? 'opacity:.5' : ''}"><div><b>${esc(it?.desc || e.d || e.c)}</b><br><span class="mute">${esc(e.c)} · ${when(e.t)}${e.loc ? ' · ' + esc(e.loc) : ''}${e.x ? ' · removed' : ''}${(e.r || 0) !== roundOf(e.c) ? ' · replaced by recount' : ''}${e.ed ? ' · changed from ' + fmt(e.pq) : ''}</span></div><span class="q">${fmt(e.q)}${esc(uomOf(e.c))}</span><div class="row">${e.x ? '' : `<button class="btn sm ghost" data-ed="${esc(e.id)}">Change</button>`}<button class="btn sm ${e.x ? 'ghost' : 'red'}" data-id="${esc(e.id)}">${e.x ? 'Restore' : 'Remove'}</button></div></li>`; }).join('') : `<li class="mute">${S.mq ? 'No counts match your search.' : 'You haven\'t saved any counts here yet.'}</li>`;
     if (closed()) { for (const b of document.querySelectorAll('#ml [data-id], #ml [data-ed]')) b.remove(); if (!$('#mlc')) $('#ml').insertAdjacentHTML('beforebegin', `<p class="setupmsg" id="mlc">${closedMsg()}</p>`); }
     for (const b of document.querySelectorAll('#ml [data-id]')) b.onclick = () => voidEntry(b.dataset.id);
@@ -499,7 +503,7 @@ V.setup = {
         <form id="uf" autocomplete="off"><div class="row"><input id="nu" placeholder="Username e.g. nimal" autocapitalize="off" spellcheck="false" required><input id="nn" placeholder="Full name" required></div>
         <div class="row" style="margin-top:8px"><input id="np" placeholder="Password" required autocomplete="new-password"><select id="nr"><option value="staff">Counter</option><option value="supervisor">Supervisor</option><option value="admin">Admin</option></select><select id="nuo" aria-label="Outlet"></select><button class="btn">Add login</button></div></form>
         <p class="note" id="um"></p><ul class="list" id="ul"></ul>
-        <p class="mute">Forgotten password? Everyone can change their own with the Password button at the top. If someone forgets theirs, switch that login off and make a new one (for example nimal2).</p></div>
+        <p class="mute"><b>Lock</b> stops a login at once, even on a phone that is already signed in. <b>Reset password</b> gives someone a new password when they forget theirs; they keep their name, outlet and counts. Everyone can also change their own password with the Password button at the top.</p></div>
       <div class="box"><h3>4. Counting rules</h3><label style="display:flex;gap:10px;align-items:center;font-weight:600"><input type="checkbox" id="bl" style="width:22px;min-height:22px"> Hide system quantity from counters (blind count, recommended)</label></div>
       <div class="box"><h3>Start over</h3><p class="mute">After testing, clear the counts and recount flags of the outlet chosen at the top before the real count. Logins and stock sheets stay.</p><button class="btn red" id="clr">Clear counts for this outlet</button></div></section>`;
     $('#of').onsubmit = async e => {
@@ -537,12 +541,25 @@ V.setup = {
     const so = $('#so').value, sh = S.metas['sheet_' + so];
     $('#cur').innerHTML = !so ? '' : sh ? `Current sheet: <b>${(sh.total || 0).toLocaleString()} items</b> from ${esc(sh.file || 'upload')}, ${when(sh.at)}.` : '<b>No sheet uploaded for this outlet yet.</b>';
     $('#bl').checked = S.settings.blind !== false;
-    $('#ul').innerHTML = S.users.slice().sort((a, b) => (a.username || '').localeCompare(b.username || '')).map(u => `<li style="${u.active ? '' : 'opacity:.5'}"><div><b>${esc(u.name)}</b> <span class="mute">${esc(u.username)}${u.active ? '' : ' · switched off'}</span></div>
-      <div class="row">${u.id !== S.me.uid ? `<select data-role="${esc(u.id)}" aria-label="Role" style="width:auto">${Object.entries(ROLES).map(([k, l]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select><select data-out="${esc(u.id)}" aria-label="Outlet" style="width:auto">${outletOpts(u.outlet, true)}</select><button class="btn sm ${u.active ? 'red' : 'ghost'}" data-off="${esc(u.id)}">${u.active ? 'Switch off' : 'Switch on'}</button>` : `<span class="mute">${ROLES[u.role]} · ${esc(outletName(u.outlet))} (you)</span>`}</div></li>`).join('');
+    $('#ul').innerHTML = S.users.filter(u => !u.replacedBy).sort((a, b) => (a.username || '').localeCompare(b.username || '')).map(u => `<li style="${u.active ? '' : 'opacity:.5'}"><div><b>${esc(u.name)}</b> <span class="mute">${esc(u.username)}${u.active ? '' : ' · locked'}</span></div>
+      <div class="row">${u.id !== S.me.uid ? `<select data-role="${esc(u.id)}" aria-label="Role" style="width:auto">${Object.entries(ROLES).map(([k, l]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select><select data-out="${esc(u.id)}" aria-label="Outlet" style="width:auto">${outletOpts(u.outlet, true)}</select><button class="btn sm ghost" data-rp="${esc(u.id)}">Reset password</button><button class="btn sm ${u.active ? 'red' : 'ghost'}" data-off="${esc(u.id)}">${u.active ? 'Lock' : 'Unlock'}</button>` : `<span class="mute">${ROLES[u.role]} · ${esc(outletName(u.outlet))} (you)</span>`}</div></li>`).join('');
     const sv = (id, patch) => Store.saveUser(id, patch).catch(err => toast('Not saved: ' + errText(err)));
     for (const s of document.querySelectorAll('[data-role]')) s.onchange = () => sv(s.dataset.role, { role: s.value });
     for (const s of document.querySelectorAll('[data-out]')) s.onchange = () => sv(s.dataset.out, { outlet: s.value });
-    for (const b of document.querySelectorAll('[data-off]')) b.onclick = () => { const u = S.users.find(x => x.id === b.dataset.off); sv(u.id, { active: !u.active }); };
+    for (const b of document.querySelectorAll('[data-off]')) b.onclick = async () => {
+      const u = S.users.find(x => x.id === b.dataset.off); if (!u) return;
+      if (u.active && !await ask(`Lock ${u.name || u.username}? They are signed out at once and can't see or save anything until you unlock them.`, 'Lock')) return;
+      Store.saveUser(u.id, { active: !u.active }).then(() => toast((u.active ? 'Locked ' : 'Unlocked ') + (u.name || u.username) + '.'), err => toast('Not saved: ' + errText(err)));
+    };
+    for (const b of document.querySelectorAll('[data-rp]')) b.onclick = async () => {
+      const u = S.users.find(x => x.id === b.dataset.rp); if (!u) return;
+      const pw = await ask(`New password for ${u.name || u.username} (at least 6 characters). Their phone will be signed out, so check it has no yellow "waiting to send" bar first.`, 'Reset password', true);
+      if (pw === false || pw == null) return;
+      if (String(pw).length < 6) return toast('Password needs at least 6 characters. Nothing was changed.');
+      toast('Resetting password…');
+      try { await Store.resetPassword(u, String(pw)); toast(`Password reset. Give ${u.username} the new password.`); }
+      catch (err) { toast('Not reset: ' + errText(err)); }
+    };
   }
 };
 function loadScript(srcs) { return new Promise((res, rej) => { let i = 0; const next = () => { if (i >= srcs.length) return rej(new Error('Could not load a helper library. Check the internet connection.')); const s = document.createElement('script'); s.src = srcs[i++]; s.onload = res; s.onerror = () => { s.remove(); next(); }; document.head.appendChild(s); }; next(); }); }

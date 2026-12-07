@@ -6,7 +6,8 @@ import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager
 
 // Usernames are turned into this kind of address for Firebase. No email is ever sent.
 const DOMAIN = 'stockcount.app';
-const email = u => String(u).trim().toLowerCase() + '@' + DOMAIN;
+// After a password reset the username gets a fresh Firebase login: nimal, then nimal+r2, nimal+r3...
+const email = (u, v) => String(u).trim().toLowerCase() + (v > 1 ? '+r' + v : '') + '@' + DOMAIN;
 const fkey = code => String(code).replace(/[^A-Za-z0-9_\-]/g, ch => '+' + ch.charCodeAt(0).toString(16));
 let app, auth, db;
 const list = (q, cb, err) => onSnapshot(q, s => cb(s.docs.map(d => ({ id: d.id, ...d.data() })), { fromCache: s.metadata.fromCache }), e => err && err({ code: e.code, message: e.message }));
@@ -23,7 +24,11 @@ export default {
   },
   onAuth: cb => onAuthStateChanged(auth, u => cb(u ? { uid: u.uid } : null)),
   async setupDone() { try { return (await getDoc(doc(db, 'meta/setup'))).exists(); } catch { return true; } },
-  signIn: (un, pw) => signInWithEmailAndPassword(auth, email(un), pw),
+  async signIn(un, pw) {
+    let v = 1;
+    try { const s = await getDoc(doc(db, 'logins', String(un).trim().toLowerCase())); if (s.exists()) v = s.data().v || 1; } catch {}
+    return signInWithEmailAndPassword(auth, email(un, v), pw);
+  },
   signOut: () => signOut(auth),
   async changePassword(oldPw, newPw) {
     const u = auth.currentUser;
@@ -50,12 +55,39 @@ export default {
       return uid;
     } finally { deleteApp(a2).catch(() => {}); }
   },
+  // Reset password: a new Firebase login is made for the same username with the new password;
+  // the old login is locked, and the person keeps their name, role, outlet and earlier counts.
+  async resetPassword(user, password) {
+    const un = user.username;
+    let v = 1;
+    try { const s = await getDoc(doc(db, 'logins', un)); if (s.exists()) v = s.data().v || 1; } catch {}
+    const a2 = initializeApp(window.FIREBASE_CONFIG, 'reset-' + Date.now());
+    try {
+      const au2 = initializeAuth(a2, { persistence: inMemoryPersistence });
+      let cr, tries = 0;
+      for (;;) {
+        v++;
+        try { cr = await createUserWithEmailAndPassword(au2, email(un, v), password); break; }
+        catch (e) { if (e?.code !== 'auth/email-already-in-use' || ++tries > 5) throw e; }
+      }
+      const uid = cr.user.uid;
+      await signOut(au2);
+      const { id, ...old } = user;
+      const olds = [...(old.olds || []), user.uid || id];
+      const b = writeBatch(db);
+      b.set(doc(db, 'users', uid), { ...old, uid, olds, active: old.active !== false, at: Date.now(), replacedBy: null });
+      b.set(doc(db, 'users', id), { active: false, replacedBy: uid }, { merge: true });
+      b.set(doc(db, 'logins', un), { v });
+      await b.commit();
+      return uid;
+    } finally { deleteApp(a2).catch(() => {}); }
+  },
   async getMe(uid) { const s = await getDoc(doc(db, 'users', uid)); return s.exists() ? { id: s.id, ...s.data() } : null; },
   saveUser: (uid, data) => setDoc(doc(db, 'users', uid), data, { merge: true }),
   watchUsers: (cb, err) => list(collection(db, 'users'), cb, err),
   watchMeta: (cb, err) => list(collection(db, 'meta'), cb, err),
   watchFlags: (outlet, cb, err) => list(query(collection(db, 'flags'), where('outlet', '==', outlet)), cb, err),
-  watchCounts: ({ uid, outlet }, cb, err) => list(query(collection(db, 'counts'), uid ? where('uid', '==', uid) : where('outlet', '==', outlet)), cb, err),
+  watchCounts: ({ uids, outlet }, cb, err) => list(query(collection(db, 'counts'), uids ? (uids.length > 1 ? where('uid', 'in', uids.slice(0, 30)) : where('uid', '==', uids[0])) : where('outlet', '==', outlet)), cb, err),
   saveSettings: s => setDoc(doc(db, 'meta/settings'), s),
   // Closing a count locks that outlet: no new or changed counts after this moment (checked by the database rules too).
   watchLocks: (cb, err) => list(collection(db, 'locks'), cb, err),

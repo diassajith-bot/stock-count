@@ -10,6 +10,8 @@ service cloud.firestore {
     function isAdmin() { return active() && profile().role == 'admin'; }
     function isSup() { return active() && profile().role in ['admin', 'supervisor']; }
     function canOutlet(o) { return active() && (profile().outlet == 'all' || profile().outlet == o); }
+    // After a password reset the person's earlier login ids are kept in olds, so their earlier counts stay theirs.
+    function mine(u) { return u == request.auth.uid || u in profile().get('olds', []); }
     function setupDone() { return exists(/databases/$(database)/documents/meta/setup); }
     function lockOf(o) { return get(/databases/$(database)/documents/locks/$(o)).data; }
     function isClosed(o) { return exists(/databases/$(database)/documents/locks/$(o)) && lockOf(o).closed == true; }
@@ -26,12 +28,17 @@ service cloud.firestore {
       allow read: if active();
       allow write: if isAdmin() && id != 'setup';
     }
-    // Staff logins (names, roles, outlets; passwords are kept by Firebase, not here)
+    // Staff logins (names, roles, outlets; passwords are kept by Firebase, not here). Locked = active false.
     match /users/{uid} {
       allow read: if active() || (signedIn() && request.auth.uid == uid);
       allow create: if isAdmin()
         || (signedIn() && request.auth.uid == uid && !setupDone() && request.resource.data.role == 'admin');
       allow update: if isAdmin();
+    }
+    // Which login a username uses after password resets (no secrets here; read before signing in)
+    match /logins/{un} {
+      allow get: if true;
+      allow write: if isAdmin();
     }
     // Stock sheet items
     match /sheetchunks/{id} {
@@ -59,8 +66,8 @@ service cloud.firestore {
     }
     // Counts: each person saves only their own; supervisors see the whole outlet
     match /counts/{id} {
-      allow read: if (isSup() && canOutlet(resource.data.outlet)) || (active() && resource.data.uid == request.auth.uid);
-      allow create, update: if active() && request.resource.data.uid == request.auth.uid
+      allow read: if (isSup() && canOutlet(resource.data.outlet)) || (active() && mine(resource.data.uid));
+      allow create, update: if active() && mine(request.resource.data.uid)
         && canOutlet(request.resource.data.outlet)
         && (!isClosed(request.resource.data.outlet) || madeBeforeClose(request.resource.data.outlet));
       allow delete: if isAdmin();
