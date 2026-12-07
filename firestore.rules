@@ -11,6 +11,10 @@ service cloud.firestore {
     function isSup() { return active() && profile().role in ['admin', 'supervisor']; }
     function canOutlet(o) { return active() && (profile().outlet == 'all' || profile().outlet == o); }
     function setupDone() { return exists(/databases/$(database)/documents/meta/setup); }
+    function lockOf(o) { return get(/databases/$(database)/documents/locks/$(o)).data; }
+    function isClosed(o) { return exists(/databases/$(database)/documents/locks/$(o)) && lockOf(o).closed == true; }
+    // A change made on the phone before the count was closed may still upload afterwards.
+    function madeBeforeClose(o) { return request.resource.data.last is number && request.resource.data.last < lockOf(o).at.toMillis(); }
 
     // First admin account (only possible before setup is finished)
     match /meta/setup {
@@ -43,14 +47,22 @@ service cloud.firestore {
     // Who-already-counted index (one small document per item)
     match /seen/{id} {
       allow read: if active() && (resource == null || canOutlet(resource.data.outlet));
-      allow create, update: if canOutlet(request.resource.data.outlet);
+      allow create, update: if canOutlet(request.resource.data.outlet) && !isClosed(request.resource.data.outlet);
       allow delete: if isAdmin();
+    }
+    // Closed counts: supervisors close their outlet; only an admin can reopen
+    match /locks/{o} {
+      allow read: if active();
+      allow create, update: if isSup() && canOutlet(o) && request.resource.data.outlet == o
+        && request.resource.data.by == request.auth.uid && request.resource.data.at == request.time
+        && (request.resource.data.closed == true || isAdmin());
     }
     // Counts: each person saves only their own; supervisors see the whole outlet
     match /counts/{id} {
       allow read: if (isSup() && canOutlet(resource.data.outlet)) || (active() && resource.data.uid == request.auth.uid);
       allow create, update: if active() && request.resource.data.uid == request.auth.uid
-        && canOutlet(request.resource.data.outlet);
+        && canOutlet(request.resource.data.outlet)
+        && (!isClosed(request.resource.data.outlet) || madeBeforeClose(request.resource.data.outlet));
       allow delete: if isAdmin();
     }
   }

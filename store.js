@@ -2,7 +2,7 @@
 // Everything that talks to the database or to logins lives in this file.
 import { initializeApp, deleteApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import { getAuth, initializeAuth, inMemoryPersistence, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged, updatePassword, EmailAuthProvider, reauthenticateWithCredential } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, collection, query, where, onSnapshot, setDoc, getDoc, getDocs, deleteDoc, writeBatch } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, collection, query, where, onSnapshot, setDoc, getDoc, getDocs, deleteDoc, writeBatch, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 // Usernames are turned into this kind of address for Firebase. No email is ever sent.
 const DOMAIN = 'stockcount.app';
@@ -57,6 +57,9 @@ export default {
   watchFlags: (outlet, cb, err) => list(query(collection(db, 'flags'), where('outlet', '==', outlet)), cb, err),
   watchCounts: ({ uid, outlet }, cb, err) => list(query(collection(db, 'counts'), uid ? where('uid', '==', uid) : where('outlet', '==', outlet)), cb, err),
   saveSettings: s => setDoc(doc(db, 'meta/settings'), s),
+  // Closing a count locks that outlet: no new or changed counts after this moment (checked by the database rules too).
+  watchLocks: (cb, err) => list(collection(db, 'locks'), cb, err),
+  saveLock: (outlet, closed, uid) => setDoc(doc(db, 'locks', outlet), { outlet, closed, by: uid, at: serverTimestamp() }),
   saveCountDoc: (id, body) => setDoc(doc(db, 'counts', id), body),
   // "Who already counted this item" index: one small document per item, read only when a counter opens that item.
   async getSeen(outlet, code) {

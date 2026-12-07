@@ -11,7 +11,7 @@ const rid = () => Math.random().toString(36).slice(2, 10);
 const errText = e => ({ 'auth/invalid-credential': 'Wrong username or password.', 'auth/wrong-password': 'Wrong password.', 'auth/user-not-found': 'Wrong username or password.', 'auth/email-already-in-use': 'That username is already taken.', 'auth/weak-password': 'Password needs at least 6 characters.', 'auth/too-many-requests': 'Too many tries. Wait a few minutes and try again.', 'auth/network-request-failed': 'No internet connection.', 'permission-denied': 'Your login is not allowed to do this.', 'resource-exhausted': 'Today\'s free database limit is used up.' }[e?.code] || e?.message || String(e));
 let DEV = LS.get('sc_dev'); if (!DEV) { DEV = rid(); LS.set('sc_dev', DEV); }
 
-const S = { me: null, users: [], metas: {}, settings: { blind: true, outlets: [] }, outlet: null, items: [], byCode: new Map(), byBar: new Map(), sheet: null, sheetV: null, counts: [], local: {}, flags: new Map(), view: 'count', cur: null, filter: 'all', q: '', limit: 200, stale: false, creating: false };
+const S = { me: null, users: [], metas: {}, settings: { blind: true, outlets: [] }, outlet: null, items: [], byCode: new Map(), byBar: new Map(), sheet: null, sheetV: null, counts: [], local: {}, flags: new Map(), locks: new Map(), view: 'count', cur: null, filter: 'all', q: '', limit: 200, stale: false, creating: false };
 const ROLES = { staff: 'Counter', supervisor: 'Supervisor', admin: 'Admin' };
 const TABS = [
   { id: 'count', label: 'Count', roles: ['staff', 'supervisor', 'admin'] },
@@ -58,6 +58,11 @@ function rows() {
   for (const [c, a] of ag) if (!S.byCode.has(c)) out.push({ code: c, desc: a.d || '(not on sheet)', barcode: c.replace(/^NEW:/, ''), qty: 0, counted: a.qty, v: a.qty, st: 'var', users: [...a.users], last: a.last, extra: true, flag: S.flags.get(c) });
   return out;
 }
+
+/* ---------- closed counts ---------- */
+const lockMs = l => l?.at?.toMillis ? l.at.toMillis() : (typeof l?.at === 'number' ? l.at : Date.now());
+function closed(o = S.outlet) { return S.locks.get(o)?.closed === true; }
+function closedMsg() { const l = S.locks.get(S.outlet); return `The count for ${esc(outletName(S.outlet))} is closed${l?.by ? ' (closed by ' + esc(uname(l.by)) + ', ' + when(lockMs(l)) + ')' : ''}. Counts can't be added or changed any more.`; }
 
 /* ---------- outlet + data subscriptions ---------- */
 function pickOutlet() {
@@ -128,6 +133,10 @@ async function onAuth(au) {
     if (!n || n.active !== true) { Store.signOut(); return; }
     const moved = n.outlet !== S.me.outlet || n.role !== S.me.role; S.me = n;
     if (moved) { pickOutlet(); shell(); } else refresh();
+  }, () => {}));
+  subs.push(Store.watchLocks(ls => {
+    const was = closed(); S.locks = new Map(ls.map(l => [l.outlet || l.id, l]));
+    if (was !== closed() && S.me && $('#main')) shell(); else refresh();
   }, () => {}));
   subs.push(Store.watchMeta((docs, meta) => {
     clearTimeout(timer); if (!meta.fromCache) S.stale = false;
@@ -217,6 +226,8 @@ function findItem(v) {
 }
 V.count = {
   mount() {
+    if (closed()) { $('#main').innerHTML = `<section class="band narrow"><p class="setupmsg">${closedMsg()}</p><p class="mute">Thank you for counting. If something still needs counting, ask the admin to reopen it.</p></section>`; this.closed = true; return; }
+    this.closed = false;
     $('#main').innerHTML = `<section class="band narrow">
       <form id="ff" autocomplete="off"><label for="code">Scan or type a barcode, item code or name</label>
       <div class="row"><input id="code" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Barcode or item code"><button class="btn">Find</button></div></form>
@@ -228,7 +239,7 @@ V.count = {
     this.update(); this.card();
     if (!S.cur) $('#code').focus();
   },
-  update() { if (!$('#msg').textContent || $('#msg').dataset.sheet) { $('#msg').dataset.sheet = S.items.length ? '' : '1'; $('#msg').innerHTML = S.items.length ? '' : `<span class="err">No stock sheet for ${esc(outletName(S.outlet))} yet.</span> The admin uploads it in Setup.`; } },
+  update() { if (this.closed) return; if (!$('#msg').textContent || $('#msg').dataset.sheet) { $('#msg').dataset.sheet = S.items.length ? '' : '1'; $('#msg').innerHTML = S.items.length ? '' : `<span class="err">No stock sheet for ${esc(outletName(S.outlet))} yet.</span> The admin uploads it in Setup.`; } },
   card() {
     const c = $('#card'); if (!c) return;
     const cur = S.cur; if (!cur) { c.innerHTML = ''; return; }
@@ -291,11 +302,14 @@ function send(id, body, quiet) {
   inflight.add(id + '#' + body.rev);
   S.pending = (S.pending || 0) + 1; net();
   Store.saveCountDoc(id, body).then(() => { inflight.delete(id + '#' + body.rev); qDone(id, body.rev); S.pending--; if (S.quota) S.quota = false; net(); }, err => {
-    inflight.delete(id + '#' + body.rev); S.pending--; net(); quota(err);
+    inflight.delete(id + '#' + body.rev); S.pending--;
+    if (err?.code === 'permission-denied' && closed(body.outlet)) { const q = LS.get(QK + id); if (q && q.rev === body.rev) localStorage.removeItem(QK + id); net(); toast('A change was refused: the count for ' + outletName(body.outlet) + ' is closed.'); return; }
+    net(); quota(err);
     if (!quiet && err?.code !== 'resource-exhausted') toast('Not uploaded yet: ' + errText(err) + '. It is kept on this phone and will be sent again.');
   });
 }
 function writeDoc(id, body) {
+  body = { ...body, last: Date.now() };
   S.local[id] = { id, ...body }; qSave(id, body); refresh();
   send(id, body);
 }
@@ -313,6 +327,7 @@ function resendQueue() {
 setInterval(() => { if (S.me) resendQueue(); }, 120000);
 addEventListener('beforeunload', e => { if (S.pending || (S.me && qList(S.me.uid).length)) { e.preventDefault(); e.returnValue = ''; } });
 function addEntry(en) {
+  if (closed()) return toast('The count for ' + outletName(S.outlet) + ' is closed.');
   const mine = myDocs().filter(d => d.uid === S.me.uid && d.dev === DEV).sort((a, b) => b.n - a.n)[0];
   const base = (!mine || (mine.entries || []).length >= 1500) ? { n: mine ? mine.n + 1 : 0, entries: [], rev: 0 } : mine;
   const id = `${S.me.uid}~${DEV}~${S.outlet}~${base.n}`;
@@ -321,12 +336,14 @@ function addEntry(en) {
 }
 function seenSave(outlet, e) { Store.saveSeen(outlet, e.c, e.id, { u: S.me.uid, t: e.t, loc: e.loc || '', r: e.r || 0, q: e.q, x: !!e.x }).catch(() => {}); }
 function voidEntry(eid, undo) {
+  if (closed()) return toast('The count for ' + outletName(S.outlet) + ' is closed.');
   const d = myDocs().find(x => (x.entries || []).some(e => e.id === eid)); if (!d) return;
   if (d.uid !== S.me.uid) return toast('Only the person who counted can remove it.');
   writeDoc(d.id, { uid: d.uid, outlet: d.outlet, dev: d.dev, n: d.n, rev: (d.rev || 0) + 1, entries: d.entries.map(e => e.id === eid ? { ...e, x: undo ? true : !e.x } : e) });
   const e = d.entries.find(x => x.id === eid); seenSave(d.outlet, { ...e, x: undo ? true : !e.x });
 }
 function editEntry(eid, q) {
+  if (closed()) return toast('The count for ' + outletName(S.outlet) + ' is closed.');
   const d = myDocs().find(x => (x.entries || []).some(e => e.id === eid)); if (!d) return;
   if (d.uid !== S.me.uid) return toast('Only the person who counted can change it.');
   writeDoc(d.id, { uid: d.uid, outlet: d.outlet, dev: d.dev, n: d.n, rev: (d.rev || 0) + 1, entries: d.entries.map(e => e.id === eid ? { ...e, q, pq: e.pq ?? e.q, ed: Date.now() } : e) });
@@ -346,6 +363,7 @@ V.mine = {
   update() {
     const mine = entries().filter(e => e.user === S.me.uid).sort((a, b) => b.t - a.t).filter(e => { const q = (S.mq || '').trim().toLowerCase(); if(!q) return true; const it = S.byCode.get(e.c); return [e.c, e.d, it?.desc, it?.barcode].some(x => String(x || '').toLowerCase().includes(q)); }).slice(0, 300);
     $('#ml').innerHTML = mine.length ? mine.map(e => { const it = S.byCode.get(e.c); return `<li style="${e.x ? 'opacity:.5' : ''}"><div><b>${esc(it?.desc || e.d || e.c)}</b><br><span class="mute">${esc(e.c)} · ${when(e.t)}${e.loc ? ' · ' + esc(e.loc) : ''}${e.x ? ' · removed' : ''}${(e.r || 0) !== roundOf(e.c) ? ' · replaced by recount' : ''}${e.ed ? ' · changed from ' + fmt(e.pq) : ''}</span></div><span class="q">${fmt(e.q)}${esc(uomOf(e.c))}</span><div class="row">${e.x ? '' : `<button class="btn sm ghost" data-ed="${esc(e.id)}">Change</button>`}<button class="btn sm ${e.x ? 'ghost' : 'red'}" data-id="${esc(e.id)}">${e.x ? 'Restore' : 'Remove'}</button></div></li>`; }).join('') : `<li class="mute">${S.mq ? 'No counts match your search.' : 'You haven\'t saved any counts here yet.'}</li>`;
+    if (closed()) { for (const b of document.querySelectorAll('#ml [data-id], #ml [data-ed]')) b.remove(); if (!$('#mlc')) $('#ml').insertAdjacentHTML('beforebegin', `<p class="setupmsg" id="mlc">${closedMsg()}</p>`); }
     for (const b of document.querySelectorAll('#ml [data-id]')) b.onclick = () => voidEntry(b.dataset.id);
     for (const b of document.querySelectorAll('#ml [data-ed]')) b.onclick = async () => {
       const e = mine.find(x => x.id === b.dataset.ed), it = S.byCode.get(e.c);
@@ -383,7 +401,7 @@ V.log = {
 };
 V.review = {
   mount() {
-    $('#main').innerHTML = `<section class="band"><h2 id="rh" style="font-size:clamp(26px,4vw,40px)"></h2><div class="bar"><i id="rb"></i></div><p class="mute" id="rs"></p>
+    $('#main').innerHTML = `<section class="band"><h2 id="rh" style="font-size:clamp(26px,4vw,40px)"></h2><div class="bar"><i id="rb"></i></div><p class="mute" id="rs"></p><div id="lk" class="row" style="align-items:center;margin:8px 0"></div>
       <div class="tiles" id="tl"></div>
       <div class="row"><input id="rq" placeholder="Search code, barcode or description" value="${esc(S.q)}"><button class="btn ghost" id="ex">Download for Excel</button><button class="btn ghost" id="cp">Copy table</button></div>
       <div class="chips" id="ch"></div><div class="scroll"><table class="stack"><thead><tr><th>Item code</th><th>Description</th><th>UOM</th><th class="n">System</th><th class="n">Counted</th><th class="n">Variance</th><th>Counted by</th><th>Status</th></tr></thead><tbody id="tb"></tbody></table></div>
@@ -397,6 +415,20 @@ V.review = {
     const counted = all.filter(r => !r.extra && r.st !== 'nc' && r.st !== 'rc').length, total = S.items.length;
     $('#rh').textContent = total ? `${outletName(S.outlet)}: ${counted.toLocaleString()} of ${total.toLocaleString()} items counted` : `No stock sheet for ${outletName(S.outlet)} yet`;
     $('#rb').style.width = (total ? counted / total * 100 : 0) + '%';
+    const isC = closed(), lk = $('#lk'), lkKey = isC + '|' + S.outlet + '|' + (S.locks.get(S.outlet)?.by || '');
+    if (lk.dataset.k !== lkKey) {
+      lk.dataset.k = lkKey;
+      lk.innerHTML = isC ? `<span class="st acc">Closed</span><span class="mute">${closedMsg()}</span>${S.me.role === 'admin' ? '<button class="btn sm ghost" id="lkOpen">Reopen count</button>' : ''}`
+        : `<span class="st rcd">Counting open</span><button class="btn sm red" id="lkClose">Close this count</button><span class="mute">When the outlet is finished, close it so nobody can add or change counts.</span>`;
+      if ($('#lkClose')) $('#lkClose').onclick = async () => {
+        if (!await ask(`Close the count for ${outletName(S.outlet)}? After this, counters can't add or change any counts here. Counts already saved on phones before now will still upload. Check that no counter has a yellow bar first.`, 'Close count')) return;
+        Store.saveLock(S.outlet, true, S.me.uid).then(() => toast('Count closed for ' + outletName(S.outlet) + '.'), err => toast('Not closed: ' + errText(err)));
+      };
+      if ($('#lkOpen')) $('#lkOpen').onclick = async () => {
+        if (!await ask(`Reopen the count for ${outletName(S.outlet)}? Counters assigned here can add and change counts again.`, 'Reopen')) return;
+        Store.saveLock(S.outlet, false, S.me.uid).then(() => toast('Count reopened.'), err => toast('Not reopened: ' + errText(err)));
+      };
+    }
     $('#rs').textContent = S.sheet ? `Sheet: ${S.sheet.file || 'uploaded'} · ${when(S.sheet.at)}. Updates live as counters save.` : 'The admin uploads it in Setup.';
     const tiles = [['var', all.filter(r => !r.extra && (r.st === 'var' || r.st === 'rcd')).length, 'with a variance', true], ['rc', cnt('rc'), 'waiting for recount'], ['nc', cnt('nc'), 'not counted yet'], ['ok', cnt('ok') + cnt('acc'), 'matched or accepted'], ['extra', all.filter(r => r.extra).length, 'not on the sheet']];
     $('#tl').innerHTML = tiles.map(t => `<div class="tile${t[3] && t[1] ? ' hi' : ''}"><b>${t[1].toLocaleString()}</b><span>${t[2]}</span></div>`).join('');
