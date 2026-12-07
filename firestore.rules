@@ -1,0 +1,57 @@
+rules_version = '2';
+// Equics Stock Count: who can read and change what.
+// Paste this whole file into Firebase console > Firestore Database > Rules, then Publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function hasProfile() { return exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function profile() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function active() { return signedIn() && hasProfile() && profile().active == true; }
+    function isAdmin() { return active() && profile().role == 'admin'; }
+    function isSup() { return active() && profile().role in ['admin', 'supervisor']; }
+    function canOutlet(o) { return active() && (profile().outlet == 'all' || profile().outlet == o); }
+    function setupDone() { return exists(/databases/$(database)/documents/meta/setup); }
+
+    // First admin account (only possible before setup is finished)
+    match /meta/setup {
+      allow read: if true;
+      allow create: if signedIn() && !setupDone() && request.resource.data.by == request.auth.uid;
+    }
+    // Settings, outlets and stock sheet info
+    match /meta/{id} {
+      allow read: if active();
+      allow write: if isAdmin() && id != 'setup';
+    }
+    // Staff logins (names, roles, outlets; passwords are kept by Firebase, not here)
+    match /users/{uid} {
+      allow read: if active() || (signedIn() && request.auth.uid == uid);
+      allow create: if isAdmin()
+        || (signedIn() && request.auth.uid == uid && !setupDone() && request.resource.data.role == 'admin');
+      allow update: if isAdmin();
+    }
+    // Stock sheet items
+    match /sheetchunks/{id} {
+      allow read: if active();
+      allow write: if isAdmin();
+    }
+    // Recount requests
+    match /flags/{id} {
+      allow read: if active() && canOutlet(resource.data.outlet);
+      allow write: if isSup() && canOutlet(request.resource.data.outlet);
+      allow delete: if isAdmin();
+    }
+    // Who-already-counted index (one small document per item)
+    match /seen/{id} {
+      allow read: if active() && (resource == null || canOutlet(resource.data.outlet));
+      allow create, update: if canOutlet(request.resource.data.outlet);
+      allow delete: if isAdmin();
+    }
+    // Counts: each person saves only their own; supervisors see the whole outlet
+    match /counts/{id} {
+      allow read: if (isSup() && canOutlet(resource.data.outlet)) || (active() && resource.data.uid == request.auth.uid);
+      allow create, update: if active() && request.resource.data.uid == request.auth.uid
+        && canOutlet(request.resource.data.outlet);
+      allow delete: if isAdmin();
+    }
+  }
+}
