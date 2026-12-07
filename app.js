@@ -177,7 +177,14 @@ function shell() {
   <nav>${tabs.map(t => `<button data-v="${t.id}" aria-current="${t.id === S.view}">${t.label}</button>`).join('')}</nav>
   <p id="stale" class="note band" style="padding-block:0;margin-top:6px" hidden>Can't reach the database yet. What you see may be out of date.</p>
   <main id="main"></main>`;
-  $('#out').onclick = async () => { if ((S.pending || qList(S.me.uid).length) && !await ask(`Some counts have not uploaded yet. They stay on this phone and are sent next time you sign in here, so sign in again on this same phone. Sign out anyway?`, 'Sign out')) return; Store.signOut(); };
+  $('#out').onclick = async () => {
+    const waiting = () => S.pending || qList(S.me.uid).length;
+    if (waiting()) {
+      resendQueue(); toast('Sending your counts…');
+      for (let k = 0; k < 30 && waiting(); k++) await new Promise(r => setTimeout(r, 500));
+      if (waiting()) { await ask(`Some of your counts have not reached the database yet, so you can't sign out now. They are safe on this phone. Connect to Wi-Fi or mobile data, wait for the yellow bar to go away, then sign out. If you must leave, just close the app: your counts upload by themselves the next time you open the link on this phone.`, 'OK'); return; }
+    }
+    Store.signOut(); };
   $('#cpw').onclick = changePw;
   bindPick();
   for (const b of document.querySelectorAll('nav button')) b.onclick = () => { S.view = b.dataset.v; shell(); };
