@@ -108,7 +108,7 @@ export default {
   },
   async saveSheet(outlet, items, info, old, progress) {
     const v = Date.now().toString(36), CH = 1200, n = Math.ceil(items.length / CH) || 1;
-    for (let i = 0; i < n; i++) { await setDoc(doc(db, 'sheetchunks', outlet + '_' + v + '_' + i), { items: items.slice(i * CH, (i + 1) * CH).map(a => ({ c: a[0], d: a[1], b: a[2], q: a[3], u: a[4] || '' })) }); progress && progress(i + 1, n); }
+    for (let i = 0; i < n; i++) { await setDoc(doc(db, 'sheetchunks', outlet + '_' + v + '_' + i), { items: items.slice(i * CH, (i + 1) * CH).map(a => ({ c: a[0], d: a[1], b: a[2], q: a[3], u: a[4] || '', ...(a[5] ? { z: 1 } : {}) })) }); progress && progress(i + 1, n); }
     await setDoc(doc(db, 'meta', 'sheet_' + outlet), { ...info, outlet, v, chunks: n, total: items.length });
     if (old) for (let i = 0; i < old.chunks; i++) await deleteDoc(doc(db, 'sheetchunks', outlet + '_' + old.v + '_' + i)).catch(() => {});
   },

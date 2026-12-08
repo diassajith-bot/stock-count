@@ -91,7 +91,7 @@ async function loadSheet() {
   try {
     const raw = await Store.loadSheet(sh);
     if (S.sheetV !== sh.v || S.outlet !== want) return;
-    S.items = raw.map(a => ({ code: String(a.c), desc: String(a.d || ''), barcode: String(a.b || ''), qty: +a.q || 0, uom: String(a.u || '') }));
+    S.items = raw.map(a => ({ code: String(a.c), desc: String(a.d || ''), barcode: String(a.b || ''), qty: +a.q || 0, uom: String(a.u || ''), z: !!a.z || !(+a.q) }));
     S.byCode = new Map(S.items.map(i => [i.code, i])); S.byBar = new Map();
     // One barcode can be on several items in the sheet: keep them all so the counter picks the right one.
     const addBar = (b, i) => { const a = S.byBar.get(b) || []; if (!a.includes(i)) a.push(i); S.byBar.set(b, a); };
@@ -418,16 +418,16 @@ V.review = {
     $('#main').innerHTML = `<section class="band"><h2 id="rh" style="font-size:clamp(26px,4vw,40px)"></h2><div class="bar"><i id="rb"></i></div><p class="mute" id="rs"></p><div id="lk" class="row" style="align-items:center;margin:8px 0"></div>
       <div class="tiles" id="tl"></div>
       <div class="row"><input id="rq" placeholder="Search code, barcode or description" value="${esc(S.q)}"><button class="btn ghost" id="ex">Download for Excel</button><button class="btn ghost" id="cp">Copy table</button></div>
-      <div class="chips" id="ch"></div><div class="scroll"><table class="stack"><thead><tr><th>Item code</th><th>Description</th><th>UOM</th><th class="n">System</th><th class="n">Counted</th><th class="n">Variance</th><th>Counted by</th><th>Status</th></tr></thead><tbody id="tb"></tbody></table></div>
-      <p id="more"></p></section>`;
+      <div class="chips" id="ch"></div><p class="mute" style="margin:6px 0">Newest count at the bottom.</p><p id="more"></p><div class="scroll"><table class="stack"><thead><tr><th>Item code</th><th>Description</th><th>UOM</th><th class="n">System</th><th class="n">Counted</th><th class="n">Variance</th><th>Counted by</th><th>Status</th></tr></thead><tbody id="tb"></tbody></table></div>
+      </section>`;
     $('#rq').oninput = e => { S.q = e.target.value; S.limit = 200; this.update(); };
     $('#ex').onclick = () => exportCsv(false); $('#cp').onclick = () => exportCsv(true);
     this.update();
   },
   update() {
     const all = rows(), cnt = k => all.filter(r => r.st === k).length;
-    const counted = all.filter(r => !r.extra && r.st !== 'nc' && r.st !== 'rc').length, total = S.items.length;
-    $('#rh').textContent = total ? `${outletName(S.outlet)}: ${counted.toLocaleString()} of ${total.toLocaleString()} items counted` : `No stock sheet for ${outletName(S.outlet)} yet`;
+    const counted = all.filter(r => !r.extra && !r.z && r.st !== 'nc' && r.st !== 'rc').length, total = S.items.filter(i => !i.z).length, zero = all.filter(r => r.z), zeroFound = zero.filter(r => r.counted).length;
+    $('#rh').textContent = S.items.length ? `${outletName(S.outlet)}: ${counted.toLocaleString()} of ${total.toLocaleString()} items counted` : `No stock sheet for ${outletName(S.outlet)} yet`;
     $('#rb').style.width = (total ? counted / total * 100 : 0) + '%';
     const isC = closed(), lk = $('#lk'), lkKey = isC + '|' + S.outlet + '|' + (S.locks.get(S.outlet)?.by || '');
     if (lk.dataset.k !== lkKey) {
@@ -444,18 +444,19 @@ V.review = {
       };
     }
     $('#rs').textContent = S.sheet ? `Sheet: ${S.sheet.file || 'uploaded'} · ${when(S.sheet.at)}. Updates live as counters save.` : 'The admin uploads it in Setup.';
-    const tiles = [['var', all.filter(r => !r.extra && (r.st === 'var' || r.st === 'rcd')).length, 'with a variance', true], ['rc', cnt('rc'), 'waiting for recount'], ['nc', cnt('nc'), 'not counted yet'], ['ok', cnt('ok') + cnt('acc'), 'matched or accepted'], ['extra', all.filter(r => r.extra).length, 'not on the sheet']];
+    const tiles = [['var', all.filter(r => !r.extra && (r.st === 'var' || r.st === 'rcd')).length, 'with a variance', true], ['rc', cnt('rc'), 'waiting for recount'], ['nc', all.filter(r => r.st === 'nc' && !r.z).length, 'not counted yet'], ['zero', zeroFound, `of ${zero.length.toLocaleString()} zero-qty items found`, true], ['ok', cnt('ok') + cnt('acc'), 'matched or accepted'], ['extra', all.filter(r => r.extra).length, 'not on the sheet']];
     $('#tl').innerHTML = tiles.map(t => `<div class="tile${t[3] && t[1] ? ' hi' : ''}"><b>${t[1].toLocaleString()}</b><span>${t[2]}</span></div>`).join('');
-    const F = [['all', 'All'], ['var', 'Variance'], ['cnt','Counted'],['nc','Not counted'], ['rc', 'Recount requested'], ['rcd', 'Recounted, check'], ['ok', 'Matched'], ['acc', 'Accepted'], ['extra', 'Not on sheet']];
+    const F = [['all', 'All'], ['var', 'Variance'], ['cnt','Counted'],['nc','Not counted'], ['zero', 'Zero quantity'], ['rc', 'Recount requested'], ['rcd', 'Recounted, check'], ['ok', 'Matched'], ['acc', 'Accepted'], ['extra', 'Not on sheet']];
     $('#ch').innerHTML = F.map(([k, l]) => `<button data-f="${k}" aria-pressed="${S.filter === k}">${l}</button>`).join('');
     for (const b of document.querySelectorAll('#ch button')) b.onclick = () => { S.filter = b.dataset.f; S.limit = 200; this.update(); };
     const q = S.q.trim().toLowerCase();
-    const list = all.filter(r => (S.filter === 'all' || (S.filter === 'extra' ? r.extra : S.filter === 'cnt' ? r.counted !== null : S.filter === 'var' ? (!r.extra && (r.st === 'var' || r.st === 'rcd')) : (!r.extra && r.st === S.filter))) && (!q || r.code.toLowerCase().includes(q) || r.desc.toLowerCase().includes(q) || String(r.barcode).includes(q)));
-    if (S.filter === 'var' || S.filter === 'rcd') list.sort((a, b) => Math.abs(b.v) - Math.abs(a.v));
-    const shown = list.slice(0, S.limit);
-    $('#tb').innerHTML = shown.map(r => `<tr data-c="${esc(r.code)}"><td>${esc(r.code)}</td><td>${esc(r.desc)}</td><td>${esc(r.uom || '')}</td><td class="n">${r.extra ? '—' : fmt(r.qty)}</td><td class="n">${r.counted === null ? '' : fmt(r.counted)}</td><td class="n ${r.v === null ? '' : r.v < 0 ? 'neg' : r.v > 0 ? 'pos' : 'zero'}">${r.v === null ? '' : (r.v > 0 ? '+' : '') + fmt(r.v)}</td><td>${esc(r.users.map(uname).join(', '))}</td><td><span class="st ${r.st}">${r.extra ? 'Not on sheet' : STATUS[r.st]}</span></td></tr>`).join('') || `<tr><td colspan="8" class="mute">No items here.</td></tr>`;
+    const list = all.filter(r => (S.filter === 'all' || (S.filter === 'extra' ? r.extra : S.filter === 'cnt' ? r.counted !== null : S.filter === 'zero' ? r.z : S.filter === 'nc' ? (!r.extra && r.st === 'nc' && !r.z) : S.filter === 'var' ? (!r.extra && (r.st === 'var' || r.st === 'rcd')) : (!r.extra && r.st === S.filter))) && (!q || r.code.toLowerCase().includes(q) || r.desc.toLowerCase().includes(q) || String(r.barcode).includes(q)));
+    // Ordered by count time: items not counted first (sheet order), then counted items oldest to newest, so the last one counted is at the bottom.
+    list.sort((a, b) => (a.last || 0) - (b.last || 0));
+    const shown = list.slice(Math.max(0, list.length - S.limit));
+    $('#tb').innerHTML = shown.map(r => `<tr data-c="${esc(r.code)}"><td>${esc(r.code)}</td><td>${esc(r.desc)}</td><td>${esc(r.uom || '')}</td><td class="n">${r.extra ? '—' : fmt(r.qty)}</td><td class="n">${r.counted === null ? '' : fmt(r.counted)}</td><td class="n ${r.v === null ? '' : r.v < 0 ? 'neg' : r.v > 0 ? 'pos' : 'zero'}">${r.v === null ? '' : (r.v > 0 ? '+' : '') + fmt(r.v)}</td><td>${esc(r.users.map(uname).join(', '))}</td><td><span class="st ${r.st}">${r.extra ? 'Not on sheet' : STATUS[r.st]}</span>${r.z ? ' <span class="st rc">Zero qty</span>' : ''}</td></tr>`).join('') || `<tr><td colspan="8" class="mute">No items here.</td></tr>`;
     for (const tr of document.querySelectorAll('#tb tr[data-c]')) tr.onclick = () => detail(tr.dataset.c);
-    $('#more').innerHTML = list.length > shown.length ? `<button class="btn ghost" id="mb">Show more (${(list.length - shown.length).toLocaleString()} left)</button>` : '';
+    $('#more').innerHTML = list.length > shown.length ? `<button class="btn ghost" id="mb">Show earlier items (${(list.length - shown.length).toLocaleString()} more)</button>` : '';
     if ($('#mb')) $('#mb').onclick = () => { S.limit += 300; this.update(); };
     if (!$('#ov').hidden && openCode) detail(openCode, true);
   }
@@ -486,8 +487,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#ov').
 
 function csvText() {
   const q = v => /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
-  const lines = [['Outlet', 'Item code', 'Description', 'Barcode','UOM','System qty','Counted qty', 'Variance', 'Status', 'Counted by', 'Last counted']];
-  for (const r of rows()) lines.push([outletName(S.outlet), r.code, r.desc, r.barcode, r.uom || '', r.extra ? '' : r.qty, r.counted ?? '', r.v ?? '', r.extra ? 'Not on sheet' : STATUS[r.st], r.users.map(uname).join('; '), when(r.last)]);
+  const lines = [['Outlet', 'Item code', 'Description', 'Barcode','UOM','System qty','Counted qty', 'Variance', 'Status', 'Zero qty item', 'Counted by', 'Last counted']];
+  for (const r of rows()) lines.push([outletName(S.outlet), r.code, r.desc, r.barcode, r.uom || '', r.extra ? '' : r.qty, r.counted ?? '', r.v ?? '', r.extra ? 'Not on sheet' : STATUS[r.st], r.z ? 'Yes' : '', r.users.map(uname).join('; '), when(r.last)]);
   return lines.map(l => l.map(q).join(',')).join('\r\n');
 }
 async function exportCsv(copy) {
@@ -507,7 +508,7 @@ V.setup = {
     $('#main').innerHTML = `<section class="band narrow" style="max-width:860px">
       <div class="box"><h3>1. Outlets</h3><p class="mute">Add each of your outlets. Every outlet has its own stock sheet, counters and review.</p>
         <form id="of" class="row" autocomplete="off"><input id="on" placeholder="Outlet name, e.g. Kandy" required><button class="btn">Add outlet</button></form><ul class="list" id="ol"></ul></div>
-      <div class="box"><h3>2. Stock sheet</h3><p class="mute">Upload one Excel (.xlsx) or CSV file per outlet, with columns for item code, description, barcode and system quantity. The first row should be the column names.</p>
+      <div class="box"><h3>2. Stock sheet</h3><p class="mute">Upload one Excel (.xlsx) or CSV file per outlet, with columns for item code, description, barcode and system quantity. The first row should be the column names. For items with more than one barcode, add more columns named Barcode 2, Barcode 3 and so on, or put the barcodes in one cell separated by commas. Items with zero quantity in the system can go on a second sheet of the same Excel file.</p>
         <label for="so">Outlet</label><select id="so"></select><p id="cur"></p><input type="file" id="sf" accept=".xlsx,.xls,.csv,text/csv"><div id="map"></div><p class="note" id="sm"></p></div>
       <div class="box"><h3>3. Staff logins</h3><p class="mute">Counters can count at their outlet. Supervisors can also review variances and ask for recounts. Admins can also do this setup. Passwords need at least 6 characters.</p>
         <form id="uf" autocomplete="off"><div class="row"><input id="nu" placeholder="Username e.g. nimal" autocapitalize="off" spellcheck="false" required><input id="nn" placeholder="Full name" required></div>
@@ -607,39 +608,62 @@ async function readSheet(file) {
   if (!file) return; $('#sm').textContent = 'Reading file…'; $('#map').innerHTML = '';
   try {
     if (!$('#so').value) throw new Error('Add an outlet first.');
-    let grid;
+    let grid, wb = null;
     if (/\.csv$/i.test(file.name)) grid = parseCsv((await file.text()).replace(/^﻿/, ''));
-    else { if (!window.XLSX) await loadScript(['https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js']); const wb = XLSX.read(await file.arrayBuffer()); grid = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' }); }
+    else { if (!window.XLSX) await loadScript(['https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js']); wb = XLSX.read(await file.arrayBuffer()); grid = toGrid(wb, wb.SheetNames[0]); }
     grid = grid.filter(r => r.some(c => String(c).trim() !== ''));
     if (grid.length < 2) throw new Error('The file has no rows under the header.');
     const head = grid[0].map(h => String(h).trim()), guess = re => head.findIndex(h => re.test(h));
     const g = { code: guess(/item.?code|^code$|sku|item.?no|product.?code/i), desc: guess(/desc|name/i), barcode: guess(/bar|ean|upc/i), qty:guess(/qty|quant|stock|balance|on.?hand|system/i),uom:guess(/uom|unit|measure/i) };
     if (g.code < 0) g.code = head.findIndex((h, i) => /code/i.test(h) && i !== g.barcode);
-    parsed = { file: file.name, head, body: grid.slice(1), outlet: $('#so').value };
+    parsed = { file: file.name, head, body: grid.slice(1), outlet: $('#so').value, wb };
+    const others = wb ? wb.SheetNames.slice(1) : [], zdef = others.find(n => /zero|nil/i.test(n)) || others[0] || '';
     const F = [['code', 'Item code'], ['desc', 'Description'], ['barcode', 'Barcode'], ['qty','System quantity'],['uom','UOM (unit)']];
     $('#map').innerHTML = `<p style="margin-top:12px"><b>${parsed.body.length.toLocaleString()} rows found for ${esc(outletName(parsed.outlet))}.</b> Check which column is which:</p><div class="tiles" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">${F.map(([k, l]) => `<div><label for="m_${k}">${l}</label><select id="m_${k}"><option value="-1">(none)</option>${head.map((h, i) => `<option value="${i}" ${g[k] === i ? 'selected' : ''}>${esc(h || 'Column ' + (i + 1))}</option>`).join('')}</select></div>`).join('')}</div>
-      <div class="scroll"><table><thead><tr><th>Item code</th><th>Description</th><th>Barcode</th><th class="n">System qty</th><th>UOM</th></tr></thead><tbody id="pv"></tbody></table></div><button class="btn yel big" id="imp">Use this sheet for ${esc(outletName(parsed.outlet))}</button>`;
+      <div class="scroll"><table><thead><tr><th>Item code</th><th>Description</th><th>Barcode</th><th class="n">System qty</th><th>UOM</th></tr></thead><tbody id="pv"></tbody></table></div><div class="tiles" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-top:10px"><div><label for="m_zero">Zero quantity sheet (items with 0 in the system)</label><select id="m_zero"><option value="">(none)</option>${others.map(n => `<option ${n === zdef ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div></div>
+      <p class="mute" id="xb"></p><button class="btn yel big" id="imp">Use this sheet for ${esc(outletName(parsed.outlet))}</button>`;
     const pv = () => { const m = F.map(([k]) => +$('#m_' + k).value); $('#pv').innerHTML = parsed.body.slice(0, 5).map(r => `<tr>${m.map((c, j) => `<td class="${j === 3 ? 'n' : ''}">${esc(c >= 0 ? r[c] : '')}</td>`).join('')}</tr>`).join(''); };
-    for (const [k] of F) $('#m_' + k).onchange = pv; pv();
+    const xb = () => { const x = extraBars(head, +$('#m_barcode').value); $('#xb').textContent = x.length ? 'More barcodes will also be read from: ' + x.map(i => head[i]).join(', ') + '.' : ''; };
+    for (const [k] of F) $('#m_' + k).onchange = () => { pv(); xb(); }; pv(); xb();
     $('#sm').textContent = '';
     $('#imp').onclick = importSheet;
   } catch (err) { $('#sm').innerHTML = '<span class="err">' + esc(err.message || err) + '</span>'; }
 }
+function toGrid(wb, name) { return XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: false, defval: '' }).filter(r => r.some(c => String(c).trim() !== '')); }
+// Every other column whose name says barcode (Barcode 2, Barcode 3, EAN…) is read too.
+function extraBars(head, main) { return head.map((h, i) => i).filter(i => i !== main && /bar.?code|^bar|ean|upc/i.test(head[i])); }
+function barsOf(row, cols) { const out = []; for (const c of cols) if (c >= 0) for (const b of String(row[c] ?? '').split(/[,;/ \n]+/)) { const t = b.trim(); if (t && !out.includes(t)) out.push(t); } return out; }
+const joinBars = (a, b) => { const s = new Set(String(a || '').split(', ').filter(Boolean)); for (const x of b) s.add(x); return [...s].join(', '); };
 async function importSheet() {
   const m = {}; for(const k of ['code','desc','barcode','qty','uom']) m[k] = +$('#m_' + k).value;
   if (m.code < 0 || m.qty < 0) return $('#sm').innerHTML = '<span class="err">Choose the item code and system quantity columns.</span>';
-  const by = new Map(); let dup = 0, skip = 0;
+  const by = new Map(); let dup = 0, skip = 0, zn = 0, zboth = 0;
+  const bcols = [m.barcode, ...extraBars(parsed.head, m.barcode)];
   for (const r of parsed.body) {
     const code = String(r[m.code] ?? '').trim(); if (!code) { skip++; continue; }
-    const it = [code, m.desc >= 0 ? String(r[m.desc] ?? '').trim() : '', m.barcode >= 0 ? String(r[m.barcode] ?? '').trim() : '', num(r[m.qty]), m.uom >= 0 ? String(r[m.uom] ?? '').trim() : ''];
-    if (by.has(code)) { dup++; by.get(code)[3] += it[3]; } else by.set(code, it);
+    const bars = barsOf(r, bcols);
+    const it = [code, m.desc >= 0 ? String(r[m.desc] ?? '').trim() : '', bars.join(', '), num(r[m.qty]), m.uom >= 0 ? String(r[m.uom] ?? '').trim() : ''];
+    if (by.has(code)) { dup++; const o = by.get(code); o[3] += it[3]; o[2] = joinBars(o[2], bars); } else by.set(code, it);
+  }
+  const zs = $('#m_zero')?.value;
+  if (zs && parsed.wb) {
+    const zg = toGrid(parsed.wb, zs), zh = (zg[0] || []).map(h => String(h).trim());
+    const pick = (k, re) => { const i = zh.findIndex(h => re.test(h)); return i >= 0 ? i : (zh[m[k]] !== undefined && zh[m[k]] === parsed.head[m[k]] ? m[k] : -1); };
+    let zc = pick('code', /item.?code|^code$|sku|item.?no|product.?code/i); if (zc < 0) zc = zh.findIndex(h => /code/i.test(h) && !/bar/i.test(h)); if (zc < 0) zc = m.code;
+    const zd = pick('desc', /desc|name/i), zb = pick('barcode', /bar|ean|upc/i), zu = pick('uom', /uom|unit|measure/i), zbc = [zb, ...extraBars(zh, zb)];
+    for (const r of zg.slice(1)) {
+      const code = String(r[zc] ?? '').trim(); if (!code) continue;
+      const bars = barsOf(r, zbc);
+      if (by.has(code)) { zboth++; const o = by.get(code); o[2] = joinBars(o[2], bars); continue; }
+      by.set(code, [code, zd >= 0 ? String(r[zd] ?? '').trim() : '', bars.join(', '), 0, zu >= 0 ? String(r[zu] ?? '').trim() : '', 1]); zn++;
+    }
   }
   const items = [...by.values()], o = parsed.outlet, old = S.metas['sheet_' + o];
   if (old && !await ask(`Replace the current ${outletName(o)} sheet (${(old.total || 0).toLocaleString()} items) with this one (${items.length.toLocaleString()} items)? Counts already saved are kept and matched by item code.`, 'Replace sheet')) return;
   $('#imp').disabled = true;
   try {
     await Store.saveSheet(o, items, { file: parsed.file, at: Date.now(), by: S.me.uid }, old, (i, n) => $('#sm').textContent = `Saving… part ${i} of ${n}`);
-    $('#sm').innerHTML = `<b>Saved ${items.length.toLocaleString()} items for ${esc(outletName(o))}.</b>${dup ? ` ${dup} repeated item codes were combined (quantities added).` : ''}${skip ? ` ${skip} rows without an item code were skipped.` : ''}`;
+    $('#sm').innerHTML = `<b>Saved ${items.length.toLocaleString()} items for ${esc(outletName(o))}.</b>${zn ? ` ${zn.toLocaleString()} of them are zero quantity items from the “${esc(zs)}” sheet.` : ''}${zboth ? ` ${zboth} items on the zero sheet were already on the main sheet, so the main sheet quantity was kept.` : ''}${dup ? ` ${dup} repeated item codes were combined (quantities added, barcodes joined).` : ''}${skip ? ` ${skip} rows without an item code were skipped.` : ''}`;
     $('#map').innerHTML = ''; $('#sf').value = '';
   } catch (err) { $('#imp').disabled = false; $('#sm').innerHTML = '<span class="err">Not saved: ' + esc(errText(err)) + '</span>'; }
 }
