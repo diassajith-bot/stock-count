@@ -9,7 +9,7 @@ service cloud.firestore {
     function active() { return signedIn() && hasProfile() && profile().active == true; }
     function isAdmin() { return active() && profile().role == 'admin'; }
     function isSup() { return active() && profile().role in ['admin', 'supervisor']; }
-    function canOutlet(o) { return active() && (profile().outlet == 'all' || profile().outlet == o); }
+    function canOutlet(o) { return active() && ((profile().outlet == 'all' && profile().role != 'staff') || profile().outlet == o); }
     // After a password reset the person's earlier login ids are kept in olds, so their earlier counts stay theirs.
     function mine(u) { return u == request.auth.uid || u in profile().get('olds', []); }
     function setupDone() { return exists(/databases/$(database)/documents/meta/setup); }

@@ -236,8 +236,10 @@ function barHits(v) { v = String(v).trim(); return S.byBar.get(v) || S.byBar.get
 V.count = {
   mount() {
     if (closed()) { $('#main').innerHTML = `<section class="band narrow"><p class="setupmsg">${closedMsg()}</p><p class="mute">Thank you for counting. If something still needs counting, ask the admin to reopen it.</p></section>`; this.closed = true; return; }
+    if (S.me.role === 'staff' && S.me.outlet === 'all') { $('#main').innerHTML = `<section class="band narrow"><p class="setupmsg">Your login is not set to an outlet yet.</p><p class="mute">Ask the admin to set the outlet you are counting at (Setup, Staff logins). Then sign in again.</p></section>`; this.closed = true; return; }
     this.closed = false;
     $('#main').innerHTML = `<section class="band narrow">
+      <div class="outbig" style="background:#0b3d2e;color:#fff;border-radius:12px;padding:10px 14px;margin-bottom:12px"><div style="font-size:13px;opacity:.85;letter-spacing:.04em;text-transform:uppercase">You are counting at</div><div style="font-size:30px;font-weight:800;line-height:1.15">${esc(outletName(S.outlet))}</div></div>
       <form id="ff" autocomplete="off"><label for="code">Scan or type a barcode, item code or name</label>
       <div class="row"><input id="code" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Barcode or item code"><button class="btn">Find</button></div></form>
       <div class="row" style="margin-top:8px"><button type="button" class="btn yel" id="live">Scan with camera</button><label class="btn ghost" for="photo" style="margin:0;font-size:16px">Scan from photo</label><input type="file" id="photo" accept="image/*" capture="environment" hidden></div>
@@ -563,10 +565,18 @@ V.setup = {
     $('#cur').innerHTML = !so ? '' : sh ? `Current sheet: <b>${(sh.total || 0).toLocaleString()} items</b> from ${esc(sh.file || 'upload')}, ${when(sh.at)}.` : '<b>No sheet uploaded for this outlet yet.</b>';
     $('#bl').checked = S.settings.blind !== false;
     $('#ul').innerHTML = S.users.filter(u => !u.replacedBy && !u.removed).sort((a, b) => (a.username || '').localeCompare(b.username || '')).map(u => `<li style="${u.active ? '' : 'opacity:.5'}"><div><b>${esc(u.name)}</b> <span class="mute">${esc(u.username)}${u.active ? '' : ' · locked'}</span></div>
-      <div class="row">${u.id !== S.me.uid ? `<select data-role="${esc(u.id)}" aria-label="Role" style="width:auto">${Object.entries(ROLES).map(([k, l]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select><select data-out="${esc(u.id)}" aria-label="Outlet" style="width:auto">${outletOpts(u.outlet, true)}</select><button class="btn sm ghost" data-rp="${esc(u.id)}">Reset password</button><button class="btn sm ${u.active ? 'red' : 'ghost'}" data-off="${esc(u.id)}">${u.active ? 'Lock' : 'Unlock'}</button><button class="btn sm red" data-urm="${esc(u.id)}">Remove</button>` : `<span class="mute">${ROLES[u.role]} · ${esc(outletName(u.outlet))} (you)</span>`}</div></li>`).join('');
+      <div class="row">${u.id !== S.me.uid ? `<select data-role="${esc(u.id)}" aria-label="Role" style="width:auto">${Object.entries(ROLES).map(([k, l]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select><select data-out="${esc(u.id)}" aria-label="Outlet" style="width:auto">${outletOpts(u.outlet, u.role !== 'staff')}</select><button class="btn sm ghost" data-rp="${esc(u.id)}">Reset password</button><button class="btn sm ${u.active ? 'red' : 'ghost'}" data-off="${esc(u.id)}">${u.active ? 'Lock' : 'Unlock'}</button><button class="btn sm red" data-urm="${esc(u.id)}">Remove</button>` : `<span class="mute">${ROLES[u.role]} · ${esc(outletName(u.outlet))} (you)</span>`}</div></li>`).join('');
     const sv = (id, patch) => Store.saveUser(id, patch).catch(err => toast('Not saved: ' + errText(err)));
-    for (const s of document.querySelectorAll('[data-role]')) s.onchange = () => sv(s.dataset.role, { role: s.value });
-    for (const s of document.querySelectorAll('[data-out]')) s.onchange = () => sv(s.dataset.out, { outlet: s.value });
+    for (const s of document.querySelectorAll('[data-role]')) s.onchange = () => {
+      const o = document.querySelector(`[data-out="${CSS.escape(s.dataset.role)}"]`);
+      if (s.value === 'staff' && o && o.value === 'all') { toast('A counter must work at one outlet. Choose the outlet first, then make them a counter.'); s.value = s.dataset.was || s.querySelector('[selected]')?.value || 'supervisor'; return; }
+      sv(s.dataset.role, { role: s.value });
+    };
+    for (const s of document.querySelectorAll('[data-out]')) s.onchange = () => {
+      const r = document.querySelector(`[data-role="${CSS.escape(s.dataset.out)}"]`);
+      if (s.value === 'all' && r && r.value === 'staff') { toast('A counter can only be set to one outlet.'); s.value = s.querySelector('[selected]')?.value || ''; return; }
+      sv(s.dataset.out, { outlet: s.value });
+    };
     for (const b of document.querySelectorAll('[data-off]')) b.onclick = async () => {
       const u = S.users.find(x => x.id === b.dataset.off); if (!u) return;
       if (u.active && !await ask(`Lock ${u.name || u.username}? They are signed out at once and can't see or save anything until you unlock them.`, 'Lock')) return;
