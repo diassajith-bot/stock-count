@@ -8,7 +8,7 @@ const num = v => { const n = parseFloat(String(v ?? '').replace(/,/g, '').trim()
 const fmt = n => (Math.round(n * 1000) / 1000).toLocaleString();
 const when = t => t ? new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
 const rid = () => Math.random().toString(36).slice(2, 10);
-const errText = e => ({ 'auth/invalid-credential': 'Wrong username or password.', 'auth/wrong-password': 'Wrong password.', 'auth/user-not-found': 'Wrong username or password.', 'auth/email-already-in-use': 'That username is already taken.', 'auth/weak-password': 'Password needs at least 6 characters.', 'auth/too-many-requests': 'Too many tries. Wait a few minutes and try again.', 'auth/network-request-failed': 'No internet connection.', 'permission-denied': 'Your login is not allowed to do this.', 'resource-exhausted': 'Today\'s free database limit is used up.' }[e?.code] || e?.message || String(e));
+const errText = e => ({ 'auth/invalid-credential': 'Wrong username or password.', 'auth/wrong-password': 'Wrong password.', 'auth/user-not-found': 'Wrong username or password.', 'auth/email-already-in-use': 'That username is already taken (it may belong to a removed login: restore it instead, or pick another username).', 'auth/weak-password': 'Password needs at least 6 characters.', 'auth/too-many-requests': 'Too many tries. Wait a few minutes and try again.', 'auth/network-request-failed': 'No internet connection.', 'permission-denied': 'Your login is not allowed to do this.', 'resource-exhausted': 'Today\'s free database limit is used up.' }[e?.code] || e?.message || String(e));
 let DEV = LS.get('sc_dev'); if (!DEV) { DEV = rid(); LS.set('sc_dev', DEV); }
 
 const S = { me: null, users: [], metas: {}, settings: { blind: true, outlets: [] }, outlet: null, items: [], byCode: new Map(), byBar: new Map(), sheet: null, sheetV: null, counts: [], local: {}, flags: new Map(), locks: new Map(), view: 'count', cur: null, filter: 'all', q: '', limit: 200, stale: false, creating: false };
@@ -27,6 +27,8 @@ const uname = uid => { const u = S.users.find(x => x.uid === uid || x.id === uid
 // A person keeps their earlier counts after a password reset (their old login ids are kept in olds).
 const myIds = () => S.me ? [S.me.uid, ...(S.me.olds || [])] : [];
 const isMe = uid => !!S.me && (uid === S.me.uid || (S.me.olds || []).includes(uid));
+// Removed outlets keep their sheet and counts but are hidden from lists.
+const liveOuts = () => (S.settings.outlets || []).filter(o => !o.removed);
 const outletName = id => id === 'all' ? 'All outlets' : (S.settings.outlets || []).find(o => o.id === id)?.name || '—';
 
 /* ---------- derived data ---------- */
@@ -69,7 +71,7 @@ function closedMsg() { const l = S.locks.get(S.outlet); return `The count for ${
 
 /* ---------- outlet + data subscriptions ---------- */
 function pickOutlet() {
-  const outs = S.settings.outlets || [];
+  const outs = liveOuts();
   let o = S.me.outlet && S.me.outlet !== 'all' ? S.me.outlet : (outs.some(x => x.id === LS.get('sc_outlet')) ? LS.get('sc_outlet') : outs[0]?.id || null);
   if (o !== S.outlet) { S.outlet = o; S.cur = null; S.limit = 200; subscribeOutlet(); loadSheet(); return true; }
   return false;
@@ -126,14 +128,14 @@ async function onAuth(au) {
   if (!au) { const m = S.kick; S.me = null; S.outlet = null; S.sheetV = null; S.local = {}; return loginScreen(m); }
   let me = null;
   try { me = await Store.getMe(au.uid); } catch {}
-  if (!me || me.active !== true) { S.kick = me?.replacedBy ? 'This password was reset by the admin. Sign in with the new password.' : 'This login is locked. Ask the admin.'; await Store.signOut(); return; }
+  if (!me || me.active !== true) { S.kick = me?.replacedBy ? 'This password was reset by the admin. Sign in with the new password.' : me?.removed ? 'This login was removed. Ask the admin.' : 'This login is locked. Ask the admin.'; await Store.signOut(); return; }
   S.kick = null; S.me = me; S.view = me.role === 'staff' ? 'count' : 'review';
   setTimeout(() => { const n = resendQueue(); if (n) toast(`Sending counts saved earlier on this phone…`); }, 1500);
   let first = true;
   const timer = setTimeout(() => { S.stale = true; refresh(); }, 10000);
   subs.push(Store.watchUsers((us) => {
     S.users = us; const n = us.find(u => u.id === S.me?.uid);
-    if (!n || n.active !== true) { S.kick = n?.replacedBy ? 'Your password was reset by the admin. Sign in with the new password.' : 'Your login was locked by the admin.'; Store.signOut(); return; }
+    if (!n || n.active !== true) { S.kick = n?.replacedBy ? 'Your password was reset by the admin. Sign in with the new password.' : n?.removed ? 'Your login was removed by the admin.' : 'Your login was locked by the admin.'; Store.signOut(); return; }
     const moved = n.outlet !== S.me.outlet || n.role !== S.me.role; S.me = n;
     if (moved) { pickOutlet(); shell(); } else refresh();
   }, () => {}));
@@ -183,7 +185,7 @@ function shell() {
   const me = S.me, tabs = TABS.filter(t => t.roles.includes(me.role));
   if (!S.outlet && me.role === 'admin') S.view = 'setup';
   if (!tabs.some(t => t.id === S.view)) S.view = tabs[0].id;
-  const outs = S.settings.outlets || [];
+  const outs = liveOuts();
   const pick = `<span id="hpick">${pickHtml()}</span>`;
   $('#app').innerHTML = `<header><div class="brand"><b>Equics</b> Stock count</div>${pick}<span class="who">${esc(me.name)} · ${ROLES[me.role]}</span><button class="btn sm ghost" style="color:inherit;border-color:currentColor" id="cpw">Password</button><button class="btn sm ghost" style="color:inherit;border-color:currentColor" id="out">Sign out</button></header>
   <nav>${tabs.map(t => `<button data-v="${t.id}" aria-current="${t.id === S.view}">${t.label}</button>`).join('')}</nav>
@@ -205,7 +207,7 @@ function shell() {
   V[S.view].mount();
 }
 function pickHtml() {
-  const outs = S.settings.outlets || [];
+  const outs = liveOuts();
   return S.me.outlet === 'all' && outs.length > 1 ? `<select class="hsel" id="osel" aria-label="Outlet">${outs.map(o => `<option value="${esc(o.id)}" ${o.id === S.outlet ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>` : `<b>${esc(outletName(S.outlet))}</b>`;
 }
 function bindPick() { if ($('#osel')) $('#osel').onchange = e => { LS.set('sc_outlet', e.target.value); pickOutlet(); shell(); }; }
@@ -491,7 +493,7 @@ async function exportCsv(copy) {
 
 /* ---------- setup (admin) ---------- */
 let parsed = null;
-const outletOpts = (sel, withAll) => (withAll ? `<option value="all" ${sel === 'all' ? 'selected' : ''}>All outlets</option>` : '') + (S.settings.outlets || []).map(o => `<option value="${esc(o.id)}" ${o.id === sel ? 'selected' : ''}>${esc(o.name)}</option>`).join('');
+const outletOpts = (sel, withAll) => (withAll ? `<option value="all" ${sel === 'all' ? 'selected' : ''}>All outlets</option>` : '') + liveOuts().map(o => `<option value="${esc(o.id)}" ${o.id === sel ? 'selected' : ''}>${esc(o.name)}</option>`).join('');
 V.setup = {
   mount() {
     $('#main').innerHTML = `<section class="band narrow" style="max-width:860px">
@@ -502,8 +504,8 @@ V.setup = {
       <div class="box"><h3>3. Staff logins</h3><p class="mute">Counters can count at their outlet. Supervisors can also review variances and ask for recounts. Admins can also do this setup. Passwords need at least 6 characters.</p>
         <form id="uf" autocomplete="off"><div class="row"><input id="nu" placeholder="Username e.g. nimal" autocapitalize="off" spellcheck="false" required><input id="nn" placeholder="Full name" required></div>
         <div class="row" style="margin-top:8px"><input id="np" placeholder="Password" required autocomplete="new-password"><select id="nr"><option value="staff">Counter</option><option value="supervisor">Supervisor</option><option value="admin">Admin</option></select><select id="nuo" aria-label="Outlet"></select><button class="btn">Add login</button></div></form>
-        <p class="note" id="um"></p><ul class="list" id="ul"></ul>
-        <p class="mute"><b>Lock</b> stops a login at once, even on a phone that is already signed in. <b>Reset password</b> gives someone a new password when they forget theirs; they keep their name, outlet and counts. Everyone can also change their own password with the Password button at the top.</p></div>
+        <p class="note" id="um"></p><ul class="list" id="ul"></ul><ul class="list" id="ulr"></ul>
+        <p class="mute"><b>Lock</b> stops a login at once, even on a phone that is already signed in. <b>Reset password</b> gives someone a new password when they forget theirs; they keep their name, outlet and counts. <b>Remove</b> takes a login away for good (you can restore it below); everything they counted stays, with their name. Everyone can also change their own password with the Password button at the top.</p></div>
       <div class="box"><h3>4. Counting rules</h3><label style="display:flex;gap:10px;align-items:center;font-weight:600"><input type="checkbox" id="bl" style="width:22px;min-height:22px"> Hide system quantity from counters (blind count, recommended)</label></div>
       <div class="box"><h3>Start over</h3><p class="mute">After testing, clear the counts and recount flags of the outlet chosen at the top before the real count. Logins and stock sheets stay.</p><button class="btn red" id="clr">Clear counts for this outlet</button></div></section>`;
     $('#of').onsubmit = async e => {
@@ -535,14 +537,27 @@ V.setup = {
   },
   update() {
     const outs = S.settings.outlets || [];
-    if ($('#so').options.length !== (outs.length || 1) || $('#nuo').options.length !== outs.length + 1) this.fillSelects();
-    $('#ol').innerHTML = outs.map(o => `<li><div><b>${esc(o.name)}</b> <span class="mute">${(S.metas['sheet_' + o.id]?.total || 0).toLocaleString()} items · ${S.users.filter(u => u.outlet === o.id && u.active).length} logins</span></div><button class="btn sm ghost" data-ren="${esc(o.id)}">Rename</button></li>`).join('') || '<li class="mute">No outlets yet.</li>';
+    const live = outs.filter(o => !o.removed), gone = outs.filter(o => o.removed);
+    if ($('#so').options.length !== (live.length || 1) || $('#nuo').options.length !== live.length + 1) this.fillSelects();
+    const staffAt = id => S.users.filter(u => u.outlet === id && !u.removed && !u.replacedBy);
+    $('#ol').innerHTML = (live.map(o => `<li><div><b>${esc(o.name)}</b> <span class="mute">${(S.metas['sheet_' + o.id]?.total || 0).toLocaleString()} items · ${S.users.filter(u => u.outlet === o.id && u.active).length} logins</span></div><div class="row"><button class="btn sm ghost" data-ren="${esc(o.id)}">Rename</button><button class="btn sm red" data-orm="${esc(o.id)}">Remove</button></div></li>`).join('') || '<li class="mute">No outlets yet.</li>')
+      + (gone.length ? `<li class="mute" style="font-weight:700">Removed outlets (sheet and counts kept)</li>` + gone.map(o => `<li style="opacity:.6"><div><b>${esc(o.name)}</b> <span class="mute">removed</span></div><button class="btn sm ghost" data-ors="${esc(o.id)}">Restore</button></li>`).join('') : '');
+    const setRemoved = (id, removed) => Store.saveSettings({ ...S.settings, outlets: outs.map(o => o.id === id ? { ...o, removed, removedAt: removed ? Date.now() : null } : o) });
+    for (const b of document.querySelectorAll('[data-orm]')) b.onclick = async () => {
+      const id = b.dataset.orm, nm = outletName(id), who = staffAt(id);
+      if (who.length) return toast(`${nm} still has ${who.length} login${who.length > 1 ? 's' : ''} (${who.slice(0, 5).map(u => u.name || u.username).join(', ')}${who.length > 5 ? '…' : ''}). Move them to another outlet or remove them first.`);
+      let has = false; try { has = await Store.hasCounts(id); } catch {}
+      if (has && !closed(id)) return toast(`${nm} has a count that is still open. Close it in Review first (choose ${nm} at the top).`);
+      if (!await ask(`Remove ${nm}? It disappears from the lists. Its stock sheet and counts are kept, and you can restore it later.`, 'Remove outlet')) return;
+      setRemoved(id, true).then(() => toast(nm + ' removed.'), err => toast('Not saved: ' + errText(err)));
+    };
+    for (const b of document.querySelectorAll('[data-ors]')) b.onclick = () => setRemoved(b.dataset.ors, false).then(() => toast(outletName(b.dataset.ors) + ' restored.'), err => toast('Not saved: ' + errText(err)));
     for (const b of document.querySelectorAll('[data-ren]')) b.onclick = async () => { const name = await ask('New name for ' + outletName(b.dataset.ren) + ':', 'Save', true); if (!name) return; Store.saveSettings({ ...S.settings, outlets: outs.map(o => o.id === b.dataset.ren ? { ...o, name: name.trim() } : o) }).catch(err => toast('Not saved: ' + errText(err))); };
     const so = $('#so').value, sh = S.metas['sheet_' + so];
     $('#cur').innerHTML = !so ? '' : sh ? `Current sheet: <b>${(sh.total || 0).toLocaleString()} items</b> from ${esc(sh.file || 'upload')}, ${when(sh.at)}.` : '<b>No sheet uploaded for this outlet yet.</b>';
     $('#bl').checked = S.settings.blind !== false;
-    $('#ul').innerHTML = S.users.filter(u => !u.replacedBy).sort((a, b) => (a.username || '').localeCompare(b.username || '')).map(u => `<li style="${u.active ? '' : 'opacity:.5'}"><div><b>${esc(u.name)}</b> <span class="mute">${esc(u.username)}${u.active ? '' : ' · locked'}</span></div>
-      <div class="row">${u.id !== S.me.uid ? `<select data-role="${esc(u.id)}" aria-label="Role" style="width:auto">${Object.entries(ROLES).map(([k, l]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select><select data-out="${esc(u.id)}" aria-label="Outlet" style="width:auto">${outletOpts(u.outlet, true)}</select><button class="btn sm ghost" data-rp="${esc(u.id)}">Reset password</button><button class="btn sm ${u.active ? 'red' : 'ghost'}" data-off="${esc(u.id)}">${u.active ? 'Lock' : 'Unlock'}</button>` : `<span class="mute">${ROLES[u.role]} · ${esc(outletName(u.outlet))} (you)</span>`}</div></li>`).join('');
+    $('#ul').innerHTML = S.users.filter(u => !u.replacedBy && !u.removed).sort((a, b) => (a.username || '').localeCompare(b.username || '')).map(u => `<li style="${u.active ? '' : 'opacity:.5'}"><div><b>${esc(u.name)}</b> <span class="mute">${esc(u.username)}${u.active ? '' : ' · locked'}</span></div>
+      <div class="row">${u.id !== S.me.uid ? `<select data-role="${esc(u.id)}" aria-label="Role" style="width:auto">${Object.entries(ROLES).map(([k, l]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select><select data-out="${esc(u.id)}" aria-label="Outlet" style="width:auto">${outletOpts(u.outlet, true)}</select><button class="btn sm ghost" data-rp="${esc(u.id)}">Reset password</button><button class="btn sm ${u.active ? 'red' : 'ghost'}" data-off="${esc(u.id)}">${u.active ? 'Lock' : 'Unlock'}</button><button class="btn sm red" data-urm="${esc(u.id)}">Remove</button>` : `<span class="mute">${ROLES[u.role]} · ${esc(outletName(u.outlet))} (you)</span>`}</div></li>`).join('');
     const sv = (id, patch) => Store.saveUser(id, patch).catch(err => toast('Not saved: ' + errText(err)));
     for (const s of document.querySelectorAll('[data-role]')) s.onchange = () => sv(s.dataset.role, { role: s.value });
     for (const s of document.querySelectorAll('[data-out]')) s.onchange = () => sv(s.dataset.out, { outlet: s.value });
@@ -551,6 +566,14 @@ V.setup = {
       if (u.active && !await ask(`Lock ${u.name || u.username}? They are signed out at once and can't see or save anything until you unlock them.`, 'Lock')) return;
       Store.saveUser(u.id, { active: !u.active }).then(() => toast((u.active ? 'Locked ' : 'Unlocked ') + (u.name || u.username) + '.'), err => toast('Not saved: ' + errText(err)));
     };
+    const goneU = S.users.filter(u => u.removed && !u.replacedBy);
+    $('#ulr').innerHTML = goneU.length ? `<li class="mute" style="font-weight:700">Removed logins (their counts are kept)</li>` + goneU.map(u => `<li style="opacity:.6"><div><b>${esc(u.name)}</b> <span class="mute">${esc(u.username)} · removed</span></div><button class="btn sm ghost" data-urs="${esc(u.id)}">Restore</button></li>`).join('') : '';
+    for (const b of document.querySelectorAll('[data-urm]')) b.onclick = async () => {
+      const u = S.users.find(x => x.id === b.dataset.urm); if (!u) return;
+      if (!await ask(`Remove ${u.name || u.username}? They are signed out at once and can't sign in again. Everything they counted stays, with their name on it.`, 'Remove login')) return;
+      Store.saveUser(u.id, { active: false, removed: true, removedAt: Date.now() }).then(() => toast('Removed ' + (u.name || u.username) + '.'), err => toast('Not saved: ' + errText(err)));
+    };
+    for (const b of document.querySelectorAll('[data-urs]')) b.onclick = () => { const u = S.users.find(x => x.id === b.dataset.urs); if (!u) return; Store.saveUser(u.id, { active: true, removed: false }).then(() => toast('Restored ' + (u.name || u.username) + '. They can sign in again with their old password.'), err => toast('Not saved: ' + errText(err))); };
     for (const b of document.querySelectorAll('[data-rp]')) b.onclick = async () => {
       const u = S.users.find(x => x.id === b.dataset.rp); if (!u) return;
       const pw = await ask(`New password for ${u.name || u.username} (at least 6 characters). Their phone will be signed out, so check it has no yellow "waiting to send" bar first.`, 'Reset password', true);
