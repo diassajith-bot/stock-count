@@ -93,7 +93,9 @@ async function loadSheet() {
     if (S.sheetV !== sh.v || S.outlet !== want) return;
     S.items = raw.map(a => ({ code: String(a.c), desc: String(a.d || ''), barcode: String(a.b || ''), qty: +a.q || 0, uom: String(a.u || '') }));
     S.byCode = new Map(S.items.map(i => [i.code, i])); S.byBar = new Map();
-    for (const i of S.items) for (const b of i.barcode.split(/[,;/ ]+/)) if (b) { S.byBar.set(b, i); if (b.replace(/^0+/, '')) S.byBar.set(b.replace(/^0+/, ''), i); }
+    // One barcode can be on several items in the sheet: keep them all so the counter picks the right one.
+    const addBar = (b, i) => { const a = S.byBar.get(b) || []; if (!a.includes(i)) a.push(i); S.byBar.set(b, a); };
+    for (const i of S.items) for (const b of i.barcode.split(/[,;/ ]+/)) if (b && b.replace(/^0+/, '')) { addBar(b, i); addBar(b.replace(/^0+/, ''), i); }
     S.sheet = sh; refresh();
   } catch (e) { S.sheetV = null; toast('Could not load the stock sheet: ' + errText(e)); }
 }
@@ -227,8 +229,10 @@ function refresh() {
 const V = {};
 function findItem(v) {
   v = String(v).trim(); if (!v) return null;
-  return S.byBar.get(v) || S.byCode.get(v) || S.byCode.get(v.toUpperCase()) || S.byBar.get(v.replace(/^0+/, '')) || null;
+  const bars = barHits(v);
+  return bars.length === 1 ? bars[0] : (S.byCode.get(v) || S.byCode.get(v.toUpperCase()) || null);
 }
+function barHits(v) { v = String(v).trim(); return S.byBar.get(v) || S.byBar.get(v.replace(/^0+/, '')) || []; }
 V.count = {
   mount() {
     if (closed()) { $('#main').innerHTML = `<section class="band narrow"><p class="setupmsg">${closedMsg()}</p><p class="mute">Thank you for counting. If something still needs counting, ask the admin to reopen it.</p></section>`; this.closed = true; return; }
@@ -272,10 +276,12 @@ V.count = {
       <button class="btn big yel">Save count</button><button type="button" class="btn ghost" id="cx" style="width:100%;margin-top:8px">Cancel</button></form>`}</article>`;
     if (warn) { $('#wy').onclick = () => { cur.ok = true; this.card(); }; $('#wn').onclick = () => { S.cur = null; this.card(); $('#code').value = ''; $('#code').focus(); }; return; }
     $('#cx').onclick = () => { S.cur = null; this.card(); $('#code').value = ''; $('#code').focus(); };
-    $('#qf').onsubmit = e => {
+    $('#qf').onsubmit = async e => {
       e.preventDefault();
       const raw = $('#qty').value.trim(), q = num(raw);
       if (!/^-?[\d,]*\.?\d+$/.test(raw)) return $('#msg').innerHTML = '<span class="err">Enter a number for the quantity.</span>';
+      // Catch typing slips such as 963 for 9 or 2000 for 20 (the system quantity is not shown).
+      if (q >= 500 && !await ask(`You entered ${fmt(q)}${it?.uom ? ' ' + it.uom : ''}. Is that right?`, 'Yes, save ' + fmt(q))) return $('#qty').focus();
       const loc = $('#loc').value.trim(); LS.set('sc_loc', loc);
       const en = { id: rid(), c: cur.code, q, loc, r, t: Date.now() }; if (!it) en.d = $('#ds').value.trim();
       addEntry(en);
@@ -287,11 +293,11 @@ V.count = {
 };
 function lookup(v) {
   v = String(v).trim(); $('#picks').innerHTML = ''; if (!v) return;
-  const it = findItem(v);
+  const same = barHits(v), it = findItem(v);
   if (it) { S.cur = { code: it.code }; $('#msg').textContent = ''; return V.count.card(); }
-  const lv = v.toLowerCase(), hits = v.length >= 3 ? S.items.filter(x => x.desc.toLowerCase().includes(lv) || x.code.toLowerCase().includes(lv) || x.barcode.includes(v)).slice(0, 8) : [];
+  const lv = v.toLowerCase(), hits = same.length > 1 ? same.slice(0, 20) : v.length >= 3 ? S.items.filter(x => x.desc.toLowerCase().includes(lv) || x.code.toLowerCase().includes(lv) || x.barcode.includes(v)).slice(0, 8) : [];
   S.cur = null; V.count.card();
-  $('#msg').innerHTML = hits.length ? 'No exact match. Tap the right item:' : `<span class="err">“${esc(v)}” is not on the stock sheet.</span>`;
+  $('#msg').innerHTML = same.length > 1 ? `<b>This barcode is on ${same.length} items in the stock sheet.</b> Tap the one in your hand:` : hits.length ? 'No exact match. Tap the right item:' : `<span class="err">“${esc(v)}” is not on the stock sheet.</span>`;
   $('#picks').innerHTML = hits.map(h => `<button class="pick" data-c="${esc(h.code)}"><b>${esc(h.desc)}</b><br><span class="mute">${esc(h.code)} · ${esc(h.barcode)}</span></button>`).join('')
     + (/^\d{6,14}$/.test(v) ? `<button class="pick" data-new="${esc(v)}">Count it as an item not on the sheet</button>` : '');
   for (const b of document.querySelectorAll('#picks .pick')) b.onclick = () => { $('#picks').innerHTML = ''; $('#msg').textContent = ''; S.cur = b.dataset.new ? { code: 'NEW:' + b.dataset.new, barcode: b.dataset.new, extra: true } : { code: b.dataset.c }; V.count.card(); };
