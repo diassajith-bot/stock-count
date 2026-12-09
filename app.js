@@ -95,7 +95,7 @@ async function loadSheet() {
     S.byCode = new Map(S.items.map(i => [i.code, i])); S.byBar = new Map();
     // One barcode can be on several items in the sheet: keep them all so the counter picks the right one.
     const addBar = (b, i) => { const a = S.byBar.get(b) || []; if (!a.includes(i)) a.push(i); S.byBar.set(b, a); };
-    for (const i of S.items) for (const b of i.barcode.split(/[,;/ ]+/)) if (b && b.replace(/^0+/, '')) { addBar(b, i); addBar(b.replace(/^0+/, ''), i); }
+    for (const i of S.items) for (const raw of i.barcode.split(/[,;\r\n]+/)) { const b = raw.trim(); if (!b || !b.replace(/^0+/, '')) continue; for (const k of new Set([b, b.replace(/^0+/, ''), b.replace(/\s+/g, ''), b.replace(/\s+/g, '').replace(/^0+/, '')])) if (k) addBar(k, i); }
     S.sheet = sh; refresh();
   } catch (e) { S.sheetV = null; toast('Could not load the stock sheet: ' + errText(e)); }
 }
@@ -232,7 +232,7 @@ function findItem(v) {
   const bars = barHits(v);
   return bars.length === 1 ? bars[0] : (S.byCode.get(v) || S.byCode.get(v.toUpperCase()) || null);
 }
-function barHits(v) { v = String(v).trim(); return S.byBar.get(v) || S.byBar.get(v.replace(/^0+/, '')) || []; }
+function barHits(v) { v = String(v).trim(); const n = v.replace(/\s+/g, ''); return S.byBar.get(v) || S.byBar.get(v.replace(/^0+/, '')) || S.byBar.get(n) || S.byBar.get(n.replace(/^0+/, '')) || []; }
 V.count = {
   mount() {
     if (closed()) { $('#main').innerHTML = `<section class="band narrow"><p class="setupmsg">${closedMsg()}</p><p class="mute">Thank you for counting. If something still needs counting, ask the admin to reopen it.</p></section>`; this.closed = true; return; }
@@ -632,7 +632,7 @@ async function readSheet(file) {
 function toGrid(wb, name) { return XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: false, defval: '' }).filter(r => r.some(c => String(c).trim() !== '')); }
 // Every other column whose name says barcode (Barcode 2, Barcode 3, EAN…) is read too.
 function extraBars(head, main) { return head.map((h, i) => i).filter(i => i !== main && /bar.?code|^bar|ean|upc/i.test(head[i])); }
-function barsOf(row, cols) { const out = []; for (const c of cols) if (c >= 0) for (const b of String(row[c] ?? '').split(/[,;/ \n]+/)) { const t = b.trim(); if (t && !out.includes(t)) out.push(t); } return out; }
+function barsOf(row, cols) { const out = []; for (const c of cols) if (c >= 0) for (const b of String(row[c] ?? '').split(/[,;\r\n]+/)) { const t = b.trim(); if (t && !out.includes(t)) out.push(t); } return out; }
 const joinBars = (a, b) => { const s = new Set(String(a || '').split(', ').filter(Boolean)); for (const x of b) s.add(x); return [...s].join(', '); };
 async function importSheet() {
   const m = {}; for(const k of ['code','desc','barcode','qty','uom']) m[k] = +$('#m_' + k).value;
