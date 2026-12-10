@@ -2,7 +2,7 @@
 // Everything that talks to the database or to logins lives in this file.
 import { initializeApp, deleteApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import { getAuth, initializeAuth, inMemoryPersistence, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged, updatePassword, EmailAuthProvider, reauthenticateWithCredential } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, collection, query, where, onSnapshot, setDoc, getDoc, getDocs, deleteDoc, writeBatch, serverTimestamp, limit } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, memoryLocalCache, doc, collection, query, where, onSnapshot, setDoc, getDoc, getDocs, deleteDoc, writeBatch, serverTimestamp, limit } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 // Usernames are turned into this kind of address for Firebase. No email is ever sent.
 const DOMAIN = 'stockcount.app';
@@ -13,12 +13,16 @@ let app, auth, db;
 const list = (q, cb, err) => onSnapshot(q, s => cb(s.docs.map(d => ({ id: d.id, ...d.data() })), { fromCache: s.metadata.fromCache }), e => err && err({ code: e.code, message: e.message }));
 
 export default {
+  lowStorage: false,
   async init() {
     const c = window.FIREBASE_CONFIG;
     if (!c || !c.apiKey || /PASTE/.test(c.apiKey)) return 'noconfig';
     app = initializeApp(c);
     auth = getAuth(app);
-    try { db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }); }
+    // Phones low on storage hang when the database copy on the phone cannot grow. Under ~300 MB free,
+    // keep the database copy in memory only; unsent counts are still kept in the small backup queue.
+    try { const e = await navigator.storage?.estimate?.(); if (e && e.quota && e.quota - (e.usage || 0) < 300e6) this.lowStorage = true; } catch {}
+    try { db = initializeFirestore(app, { localCache: this.lowStorage ? memoryLocalCache() : persistentLocalCache({ tabManager: persistentMultipleTabManager(), cacheSizeBytes: 20e6 }) }); }
     catch { db = initializeFirestore(app, {}); }
     return 'ok';
   },

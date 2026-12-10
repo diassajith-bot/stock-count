@@ -121,6 +121,7 @@ function net() {
   if (S.quota) msg = `Today's free database limit is used up. ${n ? n + ' count' + (n === 1 ? ' is' : 's are') + ' kept on this phone and will' : 'New counts are kept on this phone and'} upload by themselves when the limit resets (once a day, at midnight US Pacific time). Do not sign out or clear the browser. Tell the admin.`;
   else if (navigator.onLine === false) msg = `You're offline. ${n ? n + ' count' + (n === 1 ? ' is' : 's are') + ' kept on this phone' : 'Counts are kept on this phone'} and upload by themselves when the connection is back. Do not sign out.`;
   else if (n && Date.now() - pendingSince > 30000) msg = `${n} count${n === 1 ? ' is' : 's are'} waiting to upload. They are kept on this phone and upload by themselves. If this message stays for more than a few minutes while the internet works, today's free database limit may be used up: tell the admin, and do not sign out.`;
+  else if (Store.lowStorage) msg = 'This phone is almost out of storage, so the app keeps less on the phone to stay fast. Counts still save normally. If the app is slow, delete some photos, videos or unused apps.';
   b.textContent = msg; b.hidden = !msg;
 }
 setInterval(net, 10000);
