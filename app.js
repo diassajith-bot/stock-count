@@ -117,12 +117,14 @@ function quota(e) { if (e && e.code === 'resource-exhausted' && !S.quota) { S.qu
 function net() {
   const b = $('#net'), n = Math.max(S.pending || 0, S.me ? qMine().length : 0);
   if (n && !pendingSince) pendingSince = Date.now(); if (!n) pendingSince = 0;
-  let msg = '';
-  if (S.quota) msg = `Today's free database limit is used up. ${n ? n + ' count' + (n === 1 ? ' is' : 's are') + ' kept on this phone and will' : 'New counts are kept on this phone and'} upload by themselves when the limit resets (once a day, at midnight US Pacific time). Do not sign out or clear the browser. Tell the admin.`;
+  let msg = '', bad = false;
+  if (S.qFail && n) { bad = true; msg = `Phone storage is full: ${n} count${n === 1 ? ' has' : 's have'} no backup on this phone yet. Stay online until this message goes away, and do not close the app or sign out. Then delete some photos, videos or unused apps before counting more.`; }
+  else if (S.qFail) { bad = true; msg = 'Phone storage is full, so this phone cannot keep a backup of counts. Delete some photos, videos or unused apps now, and only count while online.'; }
+  else if (S.quota) msg = `Today's free database limit is used up. ${n ? n + ' count' + (n === 1 ? ' is' : 's are') + ' kept on this phone and will' : 'New counts are kept on this phone and'} upload by themselves when the limit resets (once a day, at midnight US Pacific time). Do not sign out or clear the browser. Tell the admin.`;
   else if (navigator.onLine === false) msg = `You're offline. ${n ? n + ' count' + (n === 1 ? ' is' : 's are') + ' kept on this phone' : 'Counts are kept on this phone'} and upload by themselves when the connection is back. Do not sign out.`;
   else if (n && Date.now() - pendingSince > 30000) msg = `${n} count${n === 1 ? ' is' : 's are'} waiting to upload. They are kept on this phone and upload by themselves. If this message stays for more than a few minutes while the internet works, today's free database limit may be used up: tell the admin, and do not sign out.`;
   else if (Store.lowStorage) msg = 'This phone is almost out of storage, so the app keeps less on the phone to stay fast. Counts still save normally. If the app is slow, delete some photos, videos or unused apps.';
-  b.textContent = msg; b.hidden = !msg;
+  b.textContent = msg; b.hidden = !msg; b.classList.toggle('bad', bad);
 }
 setInterval(net, 10000);
 async function onAuth(au) {
@@ -309,7 +311,7 @@ function lookup(v) {
 // Extra safety: every save is also copied to this phone's storage (localStorage) until the server confirms it,
 // so counts survive Chrome or the phone being closed and are sent again the next time the app opens.
 var QK = 'sc-q:', inflight = new Set();
-function qSave(id, body) { try { localStorage.setItem(QK + id, JSON.stringify(body)); } catch {} }
+function qSave(id, body) { try { localStorage.setItem(QK + id, JSON.stringify(body)); S.qFail = false; } catch { S.qFail = true; } }
 function qDone(id, rev) { const q = LS.get(QK + id); if (q && (q.rev || 0) <= (rev || 0)) localStorage.removeItem(QK + id); }
 function qMine() { const ids = myIds(); return ids.flatMap(qList); }
 function qList(uid) { const out = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(QK)) { const b = LS.get(k); if (b && b.uid === uid) out.push([k.slice(QK.length), b]); } } return out; }
