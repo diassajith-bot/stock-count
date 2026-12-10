@@ -39,6 +39,15 @@ function myDocs() {
 }
 function entries() { const out = []; for (const d of myDocs()) for (const e of (d.entries || [])) out.push({ ...e, user: d.uid, doc: d.id }); return out; }
 const roundOf = code => S.flags.get(code)?.round || 0;
+// A recount request goes only to the people who counted the item (f.who); older requests without that list go to every counter.
+// For a counter it leaves their Recount list once they have saved a count for the new round. Supervisors and admins see every request.
+function rcMine(f) {
+  if (!f || f.status !== 'recount' || !S.me) return false;
+  if (S.me.role !== 'staff') return true;
+  const ids = myIds();
+  if (f.who?.length && !f.who.some(u => ids.includes(u))) return false;
+  return !entries().some(e => e.c === f.code && !e.x && (e.r || 0) === (f.round || 0) && ids.includes(e.user));
+}
 const uomOf = c => { const x = S.byCode.get(c)?.uom; return x ? ' ' + x : ''; };
 function aggregate() {
   const m = new Map();
@@ -218,7 +227,7 @@ function pickHtml() {
 function bindPick() { if ($('#osel')) $('#osel').onchange = e => { LS.set('sc_outlet', e.target.value); pickOutlet(); shell(); }; }
 function headerOutlets() { if ($('#hpick')) { $('#hpick').innerHTML = pickHtml(); bindPick(); } }
 function badge() {
-  const rc = [...S.flags.values()].filter(f => f.status === 'recount').length, b = document.querySelector('nav button[data-v=recount]');
+  const rc = [...S.flags.values()].filter(rcMine).length, b = document.querySelector('nav button[data-v=recount]');
   if (b) b.innerHTML = 'Recount list' + (rc ? `<span class="n">${rc}</span>` : '');
 }
 function refresh() {
@@ -274,7 +283,7 @@ V.count = {
       <small>${it ? 'ITEM ' + esc(it.code) : 'NOT ON THE STOCK SHEET'}</small>
       <h2>${it ? esc(it.desc) : 'Barcode ' + esc(cur.barcode)}</h2>
       <div class="facts">${it ? `<span>Barcode<b>${esc(it.barcode || '—')}</b></span>${it.uom ? `<span>Unit<b>${esc(it.uom)}</b></span>` : ''}${S.settings.blind !== false ? '' : `<span>System qty<b>${fmt(it.qty)}</b></span>`}` : '<span>Add a short description so the supervisor knows what it is.</span>'}${mine ? `<span>You counted<b>${fmt(mine)}</b></span>` : ''}</div></div>
-      ${f?.status === 'recount' ? `<div class="banner">Recount requested${f.note ? ': ' + esc(f.note) : ''}. Count the full quantity again.</div>` : ''}
+      ${rcMine(f) ? `<div class="banner">Recount requested${f.note ? ': ' + esc(f.note) : ''}. Count the full quantity again.</div>` : ''}
       ${warn ? `<div style="padding:4px 18px 18px"><p style="font-weight:800;font-size:19px;margin:14px 0 4px;color:var(--red)">This item was already counted</p><ul class="list" style="margin:0">${prev.map(e => `<li><div><b>${isMe(e.user) ? 'You' : esc(uname(e.user))}</b><br><span class="mute">${when(e.t)}${e.loc ? ' · ' + esc(e.loc) : ''}</span></div>${isMe(e.user) || S.settings.blind === false || S.me.role !== 'staff' ? `<span class="q">${fmt(e.q)}${esc(uomOf(e.c))}</span>` : ''}</li>`).join('')}</ul><p class="mute">Only add your count if you found more of this item in a different place. It will be added to the total.</p><button type="button" class="btn big yel" id="wy">Yes, add my count</button><button type="button" class="btn ghost" id="wn" style="width:100%;margin-top:8px">No, cancel</button></div>` : `<form id="qf" autocomplete="off">${it ? '' : '<label for="ds">Description</label><input id="ds" required placeholder="e.g. Anchor milk powder 400g">'}
       <label for="qty">Counted quantity${it?.uom ? ' (' + esc(it.uom) + ')' : ''}${mine ? ' (adds to what you already counted)' : ''}</label><input id="qty" inputmode="decimal" required placeholder="0">
       <label for="loc">Location <span class="mute">(optional)</span></label><input id="loc" placeholder="e.g. Aisle 4, Store room" value="${esc(LS.get('sc_loc') || '')}">
@@ -368,9 +377,9 @@ function editEntry(eid, q) {
   toast('Quantity changed to ' + fmt(q) + '.');
 }
 V.recount = {
-  mount() { $('#main').innerHTML = `<section class="band narrow"><h2 style="font-size:28px">Recount list</h2><p class="mute">Items the supervisor asked to count again at ${esc(outletName(S.outlet))}. Count the full quantity from scratch; earlier counts for these items are set aside.</p><ul class="list" id="rl"></ul></section>`; this.update(); },
+  mount() { $('#main').innerHTML = `<section class="band narrow"><h2 style="font-size:28px">Recount list</h2><p class="mute">${S.me.role === 'staff' ? 'Items you counted that the supervisor asked you to count again' : 'Items the supervisor asked to count again'} at ${esc(outletName(S.outlet))}. Count the full quantity from scratch; earlier counts for these items are set aside.</p><ul class="list" id="rl"></ul></section>`; this.update(); },
   update() {
-    const ag = aggregate(), fl = [...S.flags.values()].filter(f => f.status === 'recount');
+    const ag = aggregate(), fl = [...S.flags.values()].filter(rcMine);
     $('#rl').innerHTML = fl.length ? fl.map(f => { const it = S.byCode.get(f.code), a = ag.get(f.code); return `<li><div><b>${esc(it?.desc || f.code)}</b><br><span class="mute">${esc(f.code)}${f.note ? ' · ' + esc(f.note) : ''}</span><br><span class="st ${a ? 'rcd' : 'rc'}">${a ? 'Recounted: ' + fmt(a.qty) : 'Waiting for recount'}</span></div><button class="btn sm" data-c="${esc(f.code)}">Count now</button></li>`; }).join('') : '<li class="mute">Nothing to recount right now.</li>';
     for (const b of document.querySelectorAll('#rl button')) b.onclick = () => { const c = b.dataset.c; S.cur = c.startsWith('NEW:') ? { code: c, barcode: c.slice(4), extra: true } : { code: c }; S.view = 'count'; shell(); };
   }
@@ -476,11 +485,11 @@ function detail(code, keep) {
     <h3 style="margin-top:14px">Who counted</h3><ul class="list">${es.map(e => `<li style="${e.x || (e.r || 0) !== cr ? 'opacity:.5' : ''}"><div><b>${esc(uname(e.user))}</b><br><span class="mute">${when(e.t)}${e.loc ? ' · ' + esc(e.loc) : ''}${(e.r || 0) ? ' · recount ' + e.r : ''}${e.ed ? ' · changed from ' + fmt(e.pq) + ' at ' + when(e.ed) : ''}${e.x ? ' · removed by counter' : (e.r || 0) !== cr ? ' · set aside by recount' : ''}</span></div><span class="q">${fmt(e.q)}${esc(uomOf(e.c))}</span></li>`).join('') || '<li class="mute">Nobody has counted this item yet.</li>'}</ul>
     <label for="nt">Note for the counters <span class="mute">(optional)</span></label><input id="nt" placeholder="e.g. Check the store room too" value="${esc(note)}">
     <div class="row" style="margin-top:12px"><button class="btn yel" id="rcB">Ask for a recount</button>${r.counted !== null && f?.status !== 'ok' ? '<button class="btn" id="okB">Accept this count</button>' : ''}${f?.status ? '<button class="btn ghost" id="clB">Clear status</button>' : ''}</div>
-    <p class="mute" style="margin-top:10px">A recount sets the current counts aside and puts the item on every counter's Recount list. The old counts stay visible here.</p>`;
+    <p class="mute" style="margin-top:10px">A recount sets the current counts aside and puts the item on the Recount list of the people who counted it (everyone, if nobody has counted it yet). It leaves their list once they recount. The old counts stay visible here.</p>`;
   $('#ov').hidden = false;
   $('#xc').onclick = closeOv;
   const save = body => Store.saveFlag(S.outlet, code, { code, round: f?.round || 0, by: S.me.uid, t: Date.now(), note: '', ...body }).catch(err => toast('Not saved: ' + errText(err)));
-  $('#rcB').onclick = () => save({ status: 'recount', round: (f?.round || 0) + 1, note: $('#nt').value.trim() });
+  $('#rcB').onclick = () => save({ status: 'recount', round: (f?.round || 0) + 1, note: $('#nt').value.trim(), who: [...(aggregate().get(code)?.users || [])] });
   if ($('#okB')) $('#okB').onclick = () => save({ status: 'ok', note: $('#nt').value.trim() || f?.note || '' });
   if ($('#clB')) $('#clB').onclick = () => save({ status: '', note: '' });
 }
