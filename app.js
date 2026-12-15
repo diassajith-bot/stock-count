@@ -445,8 +445,8 @@ V.review = {
     if (lk.dataset.k !== lkKey) {
       lk.dataset.k = lkKey;
       lk.innerHTML = isC ? `<span class="st acc">Closed</span><span class="mute">${closedMsg()}</span>${S.me.role === 'admin' ? '<button class="btn sm ghost" id="lkOpen">Reopen count</button>' : ''}`
-        : `<span class="st rcd">Counting open</span><button class="btn sm red" id="lkClose">Close this count</button><span class="mute">When the outlet is finished, close it so nobody can add or change counts.</span>`;
-      if ($('#lkClose')) $('#lkClose').onclick = async () => {
+        : (S.me.role === 'admin' ? `<span class="st rcd">Counting open</span><button class="btn sm red" id="lkClose">Close this count</button><span class="mute">When the outlet is finished, close it so nobody can add or change counts.</span>` : `<span class="st rcd">Counting open</span><span class="mute">Only the admin can close this count.</span>`);
+      if ($('#lkClose') && S.me.role === 'admin') $('#lkClose').onclick = async () => {
         if (!await ask(`Close the count for ${outletName(S.outlet)}? After this, counters can't add or change any counts here. Counts already saved on phones before now will still upload. Check that no counter has a yellow bar first.`, 'Close count')) return;
         Store.saveLock(S.outlet, true, S.me.uid).then(() => toast('Count closed for ' + outletName(S.outlet) + '.'), err => toast('Not closed: ' + errText(err)));
       };
