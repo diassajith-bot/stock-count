@@ -106,6 +106,8 @@ export default {
   },
   saveSeen: (outlet, code, eid, v) => setDoc(doc(db, 'seen', outlet + '__' + fkey(code)), { outlet, code, e: { [eid]: v } }, { merge: true }),
   saveFlag: (outlet, code, body) => setDoc(doc(db, 'flags', outlet + '__' + fkey(code)), { ...body, outlet }),
+  // A counter marks a recount request as done for everyone (only these three fields; see the rules).
+  markRecounted: (outlet, code, d) => setDoc(doc(db, 'flags', outlet + '__' + fkey(code)), d, { merge: true }),
   async loadSheet(m) {
     const parts = await Promise.all(Array.from({ length: m.chunks }, (_, i) => getDoc(doc(db, 'sheetchunks', m.outlet + '_' + m.v + '_' + i))));
     return parts.flatMap(p => p.exists() ? p.data().items : []);
