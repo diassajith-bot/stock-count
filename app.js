@@ -370,6 +370,22 @@ function resendQueue() {
 }
 setInterval(() => { if (S.me) resendQueue(); }, 120000);
 addEventListener('beforeunload', e => { if (S.pending || (S.me && qMine().length)) { e.preventDefault(); e.returnValue = ''; } });
+// Self-update: when a newer version is published (version.json changes), the app reloads itself,
+// but only at a quiet moment: nothing waiting to upload, no item open, nothing being typed, no pop-up open.
+const APP_V = '2026-12-20b';
+async function checkVersion() {
+  let v; try { v = (await (await fetch('version.json?t=' + Date.now(), { cache: 'no-store' })).json()).v; } catch { return; }
+  if (!v || v === APP_V) return;
+  const busy = S.pending || (S.me && qMine().length) || S.cur || !$('#ov').hidden
+    || [...document.querySelectorAll('input,textarea')].some(i => i === document.activeElement && i.value);
+  if (busy) return;
+  const tried = LS.get('sc_upd'); if (tried && tried.v === v && Date.now() - tried.t < 600000) return; // already tried in the last 10 min
+  LS.set('sc_upd', { v, t: Date.now() });
+  try { await Promise.all(['./', 'app.js', 'store.js', 'style.css', 'config.js'].map(f => fetch(f, { cache: 'reload' }))); } catch { return; }
+  location.reload();
+}
+setTimeout(checkVersion, 5000); setInterval(checkVersion, 60000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
 function addEntry(en) {
   if (closed()) return toast('The count for ' + outletName(S.outlet) + ' is closed.');
   const mine = myDocs().filter(d => d.uid === S.me.uid && d.dev === DEV).sort((a, b) => b.n - a.n)[0];
