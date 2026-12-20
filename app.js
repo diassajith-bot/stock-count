@@ -231,8 +231,25 @@ function badge() {
   const rc = [...S.flags.values()].filter(rcMine).length, b = document.querySelector('nav button[data-v=recount]');
   if (b) b.innerHTML = 'Recount list' + (rc ? `<span class="n">${rc}</span>` : '');
 }
+// A supervisor's or admin's phone sees every count, so it also marks recount requests as done when someone
+// has recounted (covers recounts saved before this update or on a phone with an older version of the app).
+const healed = new Set();
+function healFlags() {
+  if (!S.me || S.me.role === 'staff' || !S.outlet || closed()) return;
+  let ag = null;
+  for (const f of S.flags.values()) {
+    const r = f.round || 0;
+    if (f.status !== 'recount' || (f.doneBy && f.doneRound === r)) continue;
+    const k = S.outlet + '|' + f.code + '|' + r; if (healed.has(k)) continue;
+    ag = ag || aggregate();
+    const a = ag.get(f.code); if (!a || !a.users.size) continue;
+    healed.add(k);
+    Store.markRecounted(S.outlet, f.code, { doneBy: [...a.users][0], doneAt: Date.now(), doneRound: r }).catch(() => healed.delete(k));
+  }
+}
 function refresh() {
   if (!S.me || !$('#main')) return;
+  healFlags();
   badge(); if ($('#stale')) $('#stale').hidden = !S.stale;
   if (!S.outlet && S.view !== 'setup') return;
   V[S.view]?.update?.();
