@@ -372,7 +372,7 @@ setInterval(() => { if (S.me) resendQueue(); }, 120000);
 addEventListener('beforeunload', e => { if (S.pending || (S.me && qMine().length)) { e.preventDefault(); e.returnValue = ''; } });
 // Self-update: when a newer version is published (version.json changes), the app reloads itself,
 // but only at a quiet moment: nothing waiting to upload, no item open, nothing being typed, no pop-up open.
-const APP_V = '2026-12-20b';
+const APP_V = '2026-12-21a';
 async function checkVersion() {
   let v; try { v = (await (await fetch('version.json?t=' + Date.now(), { cache: 'no-store' })).json()).v; } catch { return; }
   if (!v || v === APP_V) return;
@@ -393,9 +393,6 @@ function addEntry(en) {
   const id = `${S.me.uid}~${DEV}~${S.outlet}~${base.n}`;
   writeDoc(id, { uid: S.me.uid, outlet: S.outlet, dev: DEV, n: base.n, rev: (base.rev || 0) + 1, entries: [...(base.entries || []), en] });
   seenSave(S.outlet, en);
-  const f = S.flags.get(en.c);
-  if (f && f.status === 'recount' && !en.x && (en.r || 0) === (f.round || 0) && !(f.doneBy && f.doneRound === (f.round || 0)))
-    Store.markRecounted(S.outlet, en.c, { doneBy: S.me.uid, doneAt: Date.now(), doneRound: f.round || 0 }).catch(() => {});
 }
 function seenSave(outlet, e) { Store.saveSeen(outlet, e.c, e.id, { u: S.me.uid, t: e.t, loc: e.loc || '', r: e.r || 0, q: e.q, x: !!e.x }).catch(() => {}); }
 function voidEntry(eid, undo) {
@@ -522,7 +519,7 @@ function detail(code, keep) {
     <h3 style="margin-top:14px">Who counted</h3><ul class="list">${es.map(e => `<li style="${e.x || (e.r || 0) !== cr ? 'opacity:.5' : ''}"><div><b>${esc(uname(e.user))}</b><br><span class="mute">${when(e.t)}${e.loc ? ' · ' + esc(e.loc) : ''}${(e.r || 0) ? ' · recount ' + e.r : ''}${e.ed ? ' · changed from ' + fmt(e.pq) + ' at ' + when(e.ed) : ''}${e.x ? ' · removed by counter' : (e.r || 0) !== cr ? ' · set aside by recount' : ''}</span></div><span class="q">${fmt(e.q)}${esc(uomOf(e.c))}</span></li>`).join('') || '<li class="mute">Nobody has counted this item yet.</li>'}</ul>
     <label for="nt">Note for the counters <span class="mute">(optional)</span></label><input id="nt" placeholder="e.g. Check the store room too" value="${esc(note)}">
     <div class="row" style="margin-top:12px"><button class="btn yel" id="rcB">Ask for a recount</button>${r.counted !== null && f?.status !== 'ok' ? '<button class="btn" id="okB">Accept this count</button>' : ''}${f?.status ? '<button class="btn ghost" id="clB">Clear status</button>' : ''}</div>
-    <p class="mute" style="margin-top:10px">A recount sets the current counts aside and puts the item on the Recount list of the people who counted it (everyone, if nobody has counted it yet). It leaves everyone's list as soon as one of them recounts. The old counts stay visible here.</p>`;
+    <p class="mute" style="margin-top:10px">A recount sets the current counts aside and puts the item on the Recount list of the people who counted it (everyone, if nobody has counted it yet). It leaves everyone's list as soon as one of them saves a recount (a supervisor's or the admin's app clears it, so keep one open). The old counts stay visible here.</p>`;
   $('#ov').hidden = false;
   $('#xc').onclick = closeOv;
   const save = body => Store.saveFlag(S.outlet, code, { code, round: f?.round || 0, by: S.me.uid, t: Date.now(), note: '', ...body }).catch(err => toast('Not saved: ' + errText(err)));
